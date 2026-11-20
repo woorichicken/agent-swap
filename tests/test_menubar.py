@@ -663,8 +663,9 @@ def test_agent_of_line_and_usage_urls():
     assert menubar.agent_of_line("ChatGPT Codex · 5h 0%") == "codex"
     assert menubar.agent_of_line("Muse · today 1 req") == "muse"
     assert menubar.agent_of_line("Codex · 5h 0%") == "codex"
+    assert menubar.agent_of_line("Antigravity · ali*** · signed in · 2 recent (7d)") == "antigravity"
     assert menubar.agent_of_line("Other") is None
-    assert set(menubar.AGENT_USAGE_URLS) == {"claude", "codex", "muse"}
+    assert set(menubar.AGENT_USAGE_URLS) == {"claude", "codex", "muse", "antigravity"}
 
 
 def test_agent_login_commands_open_in_terminal(monkeypatch):
@@ -679,11 +680,12 @@ def test_agent_login_commands_open_in_terminal(monkeypatch):
 def test_settings_agent_visibility_round_trip(tmp_path: Path):
     path = tmp_path / "settings.json"
     s = menubar.MenuBarSettings.load(path)
-    assert s.show_codex is True and s.show_muse is True
+    assert s.show_codex is True and s.show_muse is True and s.show_antigravity is True
     s.show_muse = False
+    s.show_antigravity = False
     s.save(path)
     loaded = menubar.MenuBarSettings.load(path)
-    assert loaded.show_codex is True and loaded.show_muse is False
+    assert loaded.show_codex is True and loaded.show_muse is False and loaded.show_antigravity is False
 
 
 def test_agent_icon_downloads_once_when_no_app(tmp_path, monkeypatch):

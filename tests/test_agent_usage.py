@@ -37,7 +37,7 @@ LIMITS = {
 
 @pytest.fixture(autouse=True)
 def missing_agents(monkeypatch, tmp_path):
-    for name in ("CODEX", "MUSE"):
+    for name in ("CODEX", "MUSE", "AGY"):
         monkeypatch.setenv(f"ASWAP_{name}_BIN", str(tmp_path / f"missing-{name}"))
 
 
@@ -342,3 +342,153 @@ def test_agent_menu_rows_split_headline_and_details():
     assert details[-1] == "No plan allowance (no_allowance)"
     assert agent_usage.agent_menu_rows("muse", {"status": "unavailable", "reason": "timed out"}) == (
         "unavailable (timed out)", [])
+    agy = {
+        "status": "ok",
+        "loggedIn": True,
+        "account": "ali***",
+        "conversations": {"recent7d": 4, "total": 23},
+        "quota": None,
+        "reason": "no_cli_quota_api",
+    }
+    headline, details = agent_usage.agent_menu_rows("antigravity", agy)
+    assert headline == "ali*** · signed in · 4 recent (7d)"
+    assert details == [
+        "Conversations 4 in 7d · 23 total",
+        "Quota unavailable via CLI (run /usage in agy)",
+    ]
+
+
+def _agy_home(tmp_path, monkeypatch) -> Path:
+    home = tmp_path / "agy-home"
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("ASWAP_AGY_HOME", str(home))
+    return home
+
+
+def test_missing_agy_is_omitted():
+    assert agent_usage.read_antigravity_usage() is None
+    assert "antigravity" not in read_other_agents()
+
+
+def test_agy_reads_masked_auth_and_conversations_from_sqlite(executable, tmp_path, monkeypatch):
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+
+    executable("agy", "print('1.5.13')")
+    home = _agy_home(tmp_path, monkeypatch)
+    log_dir = home / "log"
+    log_dir.mkdir()
+    log_file = log_dir / "cli-20261120_110000.log"
+    log_file.write_text(
+        "\n".join([
+            "I1120 11:00:00.100000 100 quota_manager.go:36] doRefreshQuota: skipped (not logged in)",
+            "I1120 11:00:00.200000 100 server_oauth.go:221] applyAuthResult: email=alice@example.com, authMethod=consumer, quotaProject=",
+            "I1120 11:00:00.200010 100 server_oauth.go:226] OAuth: authenticated successfully as alice@example.com",
+            'I1120 11:00:05.000000 100 input_loop.go:104] HandleUserInput called with text: "check authenticated successfully as …"',
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    (home / "cli.log").symlink_to(log_file)
+
+    now = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+    recent_ts = (now - timedelta(days=2)).isoformat(sep=" ")
+    old_ts = (now - timedelta(days=30)).isoformat(sep=" ")
+    con = sqlite3.connect(home / "conversation_summaries.db")
+    con.execute(
+        "CREATE TABLE conversation_summaries "
+        "(conversation_id TEXT, last_modified_time TEXT, app_data_dir TEXT)"
+    )
+    con.executemany(
+        "INSERT INTO conversation_summaries VALUES (?, ?, ?)",
+        [
+            ("c1", recent_ts, "antigravity-cli"),
+            ("c2", recent_ts, "antigravity-cli"),
+            ("c3", old_ts, "antigravity-cli"),
+            ("ide1", recent_ts, "antigravity"),  # IDE entry, not CLI
+        ],
+    )
+    con.commit()
+    con.close()
+
+    reading = agent_usage.read_antigravity_usage(now=now.timestamp())
+    assert reading == {
+        "status": "ok",
+        "loggedIn": True,
+        "account": "ali***",
+        "conversations": {"recent7d": 2, "total": 3},
+        "quota": None,
+        "reason": "no_cli_quota_api",
+    }
+    serialized = json.dumps(reading)
+    assert "alice" not in serialized and "example.com" not in serialized
+    line = agent_usage.format_other_agents({"antigravity": reading})[0]
+    assert line == (
+        "Antigravity · ali*** · signed in · 2 recent (7d) · "
+        "Quota unavailable via CLI (run /usage in agy)"
+    )
+
+
+def test_agy_logout_and_short_email_masking(executable, tmp_path, monkeypatch):
+    executable("agy", "pass")
+    home = _agy_home(tmp_path, monkeypatch)
+    (home / "cli.log").write_text(
+        "I1120 11:00:00.000000 1 server_oauth.go:226] OAuth: authenticated successfully as ab@example.com\n",
+        encoding="utf-8",
+    )
+    signed_in = agent_usage.read_antigravity_usage()
+    assert signed_in["loggedIn"] is True
+    assert signed_in["account"] == "a***"
+
+    (home / "cli.log").write_text(
+        "I1120 11:00:00.000000 1 server_oauth.go:226] OAuth: authenticated successfully as ab@example.com\n"
+        "I1120 11:05:00.000000 1 server_oauth.go:192] Logging out current user\n",
+        encoding="utf-8",
+    )
+    logged_out = agent_usage.read_antigravity_usage()
+    assert logged_out["loggedIn"] is False
+    assert logged_out["account"] is None
+    assert agent_usage.format_other_agents({"antigravity": logged_out}) == [
+        "Antigravity · not signed in · 0 recent (7d) · Quota unavailable via CLI (run /usage in agy)"
+    ]
+
+
+def test_agy_falls_back_to_conversations_dir_when_summaries_db_missing(executable, tmp_path, monkeypatch):
+    import os
+
+    executable("agy", "pass")
+    home = _agy_home(tmp_path, monkeypatch)
+    conv_dir = home / "conversations"
+    conv_dir.mkdir()
+    now = 1_795_140_000.0
+    recent = conv_dir / "recent.db"
+    old = conv_dir / "old.db"
+    recent.write_bytes(b"")
+    old.write_bytes(b"")
+    os.utime(recent, (now - 3600, now - 3600))
+    os.utime(old, (now - 10 * 86400, now - 10 * 86400))
+
+    reading = agent_usage.read_antigravity_usage(now=now)
+    assert reading["loggedIn"] is False
+    assert reading["conversations"] == {"recent7d": 1, "total": 2}
+
+
+def test_list_and_json_include_antigravity(executable, tmp_path, monkeypatch, temp_home, capsys):
+    executable("codex", codex_script())
+    executable("agy", "pass")
+    home = _agy_home(tmp_path, monkeypatch)
+    (home / "cli.log").write_text(
+        "I1120 11:00:00.000000 1 server_oauth.go:226] OAuth: authenticated successfully as tester@example.org\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(agent_usage, "read_other_agents", read_other_agents)
+    monkeypatch.setattr(sys, "argv", ["aswap", "list", "--json"])
+    main()
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["otherAgents"]["antigravity"] == {
+        "status": "ok",
+        "loggedIn": True,
+        "account": "tes***",
+        "conversations": {"recent7d": 0, "total": 0},
+        "quota": None,
+        "reason": "no_cli_quota_api",
+    }

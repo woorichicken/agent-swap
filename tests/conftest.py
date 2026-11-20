@@ -919,3 +919,10 @@ def _isolate_muse_home(tmp_path, monkeypatch):
     """Muse 오늘 사용량은 로컬 세션 기록을 읽는다 — 시험은 개발자의 실제 ~/.local/share/muse 를 보지 않는다."""
     if "ASWAP_MUSE_HOME" not in os.environ:
         monkeypatch.setenv("ASWAP_MUSE_HOME", str(tmp_path / "muse-isolated"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_agy_home(tmp_path, monkeypatch):
+    """Antigravity 로컬 상태는 ~/.gemini/antigravity-cli 를 읽는다 — 시험은 개발자 홈을 보지 않는다."""
+    if "ASWAP_AGY_HOME" not in os.environ:
+        monkeypatch.setenv("ASWAP_AGY_HOME", str(tmp_path / "agy-isolated"))

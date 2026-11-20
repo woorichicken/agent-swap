@@ -1,15 +1,17 @@
-"""Read-only usage queries for the locally signed-in Codex and Muse agents."""
+"""Read-only usage queries for the locally signed-in Codex, Muse, and Antigravity agents."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from datetime import date
+from datetime import date, datetime, timezone
 import math
 import os
+import re
 import selectors
 import shutil
 import signal
+import sqlite3
 import subprocess
 import time
 from contextlib import contextmanager
@@ -260,6 +262,175 @@ def read_muse_local_usage(day: date | None = None) -> dict | None:
     return total if total["requests"] else None
 
 
+_AGY_AUTH_RE = re.compile(
+    r"(?:^|\]\s+)"
+    r"(?:(?:OAuth|consumerOAuth):\s+authenticated successfully as\s+"
+    r"|authenticated successfully as\s+"
+    r"|applyAuthResult:\s+email=)"
+    r"([^\s,@`'\"]+@[^\s,@`'\"]+)"
+)
+_AGY_LOGOUT_RE = re.compile(r"(?:^|\]\s+)Logging out current user\b")
+_AGY_RECENT_WINDOW_SECONDS = 7 * 86400
+_AGY_MAX_LOGS = 10
+
+
+def _find_agy_binary() -> str | None:
+    configured = os.environ.get("ASWAP_AGY_BIN")
+    if configured is not None:
+        return shutil.which(configured)
+    found = shutil.which("agy")
+    if found is not None:
+        return found
+    local_bin = Path.home() / ".local" / "bin" / "agy"
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return str(local_bin)
+    return None
+
+
+def _agy_home() -> Path:
+    return Path(os.environ.get("ASWAP_AGY_HOME", Path.home() / ".gemini/antigravity-cli"))
+
+
+def _mask_email(email: str) -> str:
+    """Mask an email to a non-identifying prefix (e.g. ``alice@example.com`` -> ``ali***``)."""
+    local = email.strip().split("@", 1)[0]
+    if not local:
+        return "***" if email.strip() else ""
+    visible = local[:3] if len(local) > 3 else local[:1]
+    return f"{visible}***"
+
+
+def _agy_log_candidates(home: Path) -> list[Path]:
+    raw: list[Path] = []
+    cli_log = home / "cli.log"
+    if cli_log.exists():
+        raw.append(cli_log)
+    log_dir = home / "log"
+    if log_dir.is_dir():
+        raw.extend(log_dir.glob("cli-*.log"))
+    seen: set[Path] = set()
+    sized: list[tuple[float, str, Path]] = []
+    for path in raw:
+        try:
+            resolved = path.resolve()
+            if resolved in seen:
+                continue
+            stat = resolved.stat()
+        except OSError:
+            continue
+        if not resolved.is_file():
+            continue
+        seen.add(resolved)
+        sized.append((stat.st_mtime, resolved.name, resolved))
+    sized.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in sized[:_AGY_MAX_LOGS]]
+
+
+def _read_agy_auth(home: Path) -> tuple[bool, str | None]:
+    """Read the latest Antigravity auth state from local CLI logs (no login/keyring access)."""
+    for log_path in _agy_log_candidates(home):
+        last_event: tuple[bool, str | None] | None = None
+        try:
+            handle = log_path.open(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with handle:
+            for line in handle:
+                if _AGY_LOGOUT_RE.search(line):
+                    last_event = (False, None)
+                    continue
+                match = _AGY_AUTH_RE.search(line)
+                if match:
+                    masked = _mask_email(match.group(1))
+                    if masked:
+                        last_event = (True, masked)
+        if last_event is not None:
+            return last_event
+    return False, None
+
+
+def _parse_iso_timestamp(value: object) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _read_agy_conversations(home: Path, *, now: float | None = None) -> dict[str, int]:
+    """Count Antigravity CLI conversations (last 7 days and total) from local SQLite/files."""
+    cutoff = (time.time() if now is None else now) - _AGY_RECENT_WINDOW_SECONDS
+    db_path = home / "conversation_summaries.db"
+    if db_path.is_file():
+        con: sqlite3.Connection | None = None
+        try:
+            con = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+            cols = {row[1] for row in con.execute("PRAGMA table_info(conversation_summaries)")}
+            if "last_modified_time" in cols:
+                if "app_data_dir" in cols:
+                    rows = con.execute(
+                        "SELECT last_modified_time FROM conversation_summaries "
+                        "WHERE app_data_dir = 'antigravity-cli' OR app_data_dir = '' OR app_data_dir IS NULL"
+                    ).fetchall()
+                else:
+                    rows = con.execute(
+                        "SELECT last_modified_time FROM conversation_summaries"
+                    ).fetchall()
+                total = len(rows)
+                recent = 0
+                for (ts_raw,) in rows:
+                    ts = _parse_iso_timestamp(ts_raw)
+                    if ts is not None and ts >= cutoff:
+                        recent += 1
+                return {"recent7d": recent, "total": total}
+        except (OSError, sqlite3.Error):
+            pass
+        finally:
+            if con is not None:
+                con.close()
+
+    conv_dir = home / "conversations"
+    if not conv_dir.is_dir():
+        return {"recent7d": 0, "total": 0}
+    total = 0
+    recent = 0
+    for path in conv_dir.glob("*.db"):
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        total += 1
+        if mtime >= cutoff:
+            recent += 1
+    return {"recent7d": recent, "total": total}
+
+
+def read_antigravity_usage(*, now: float | None = None) -> dict | None:
+    """Read local Antigravity CLI account/login state and recent conversation count.
+
+    ``agy`` v1.5.13 only exposes quota inside its interactive TUI (``/usage``)
+    and has no non-interactive quota CLI command or local quota cache, so
+    ``quota`` is reported as ``None`` rather than guessed.
+    """
+    if _find_agy_binary() is None:
+        return None
+    home = _agy_home()
+    logged_in, account = _read_agy_auth(home)
+    conversations = _read_agy_conversations(home, now=now)
+    return {
+        "status": "ok",
+        "loggedIn": logged_in,
+        "account": account,
+        "conversations": conversations,
+        "quota": None,
+        "reason": "no_cli_quota_api",
+    }
+
+
 def read_other_agents() -> dict:
     def safely_read(reader):
         try:
@@ -268,14 +439,18 @@ def read_other_agents() -> dict:
             # Optional usage must never prevent listing the Claude accounts.
             return _unavailable(f"query failed: {type(exc).__name__}")
 
-    # Both deadlines start together, keeping list's added wait near 10s.
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    # All deadlines start together, keeping list's added wait near 10s.
+    with ThreadPoolExecutor(max_workers=3) as executor:
         codex_query = executor.submit(safely_read, read_codex_usage)
         muse_query = executor.submit(safely_read, read_muse_usage)
+        agy_query = executor.submit(safely_read, read_antigravity_usage)
         agents = {"codex": codex_query.result()}
         muse = muse_query.result()
+        antigravity = agy_query.result()
     if muse is not None:
         agents["muse"] = muse
+    if antigravity is not None:
+        agents["antigravity"] = antigravity
     return agents
 
 
@@ -296,7 +471,7 @@ def _credits_text(balance: object) -> str:
         return _single_line(balance)
 
 
-AGENT_LABELS = {"codex": "Codex", "muse": "Muse"}
+AGENT_LABELS = {"codex": "Codex", "muse": "Muse", "antigravity": "Antigravity"}
 
 
 def agent_menu_rows(name: str, reading: dict) -> tuple[str, list[str]]:
@@ -316,6 +491,23 @@ def agent_menu_rows(name: str, reading: dict) -> tuple[str, list[str]]:
         if reading.get("planType"):
             details.append(f"Plan {_single_line(reading['planType'])}")
         return f"5h {percent('primary')} · weekly {percent('secondary')}", details
+    if name == "antigravity":
+        convs = reading.get("conversations") or {}
+        recent = int(convs.get("recent7d") or 0)
+        total = int(convs.get("total") or 0)
+        parts = []
+        if reading.get("loggedIn"):
+            if reading.get("account"):
+                parts.append(_single_line(reading["account"]))
+            parts.append("signed in")
+        else:
+            parts.append("not signed in")
+        parts.append(f"{recent} recent (7d)")
+        details = [
+            f"Conversations {recent} in 7d · {total} total",
+            "Quota unavailable via CLI (run /usage in agy)",
+        ]
+        return " · ".join(parts), details
     if reading["allowance"] is None:
         allowance = f"no plan allowance ({_single_line(reading.get('reason') or 'unknown')})"
         today = reading.get("today")
@@ -343,5 +535,7 @@ def format_other_agents(agents: dict) -> list[str]:
             details = [d for d in details if d.startswith("Credits")]
         elif name == "muse":
             details = [d for d in details if not d.startswith("Cost is")]
+        elif name == "antigravity":
+            details = [d for d in details if not d.startswith("Conversations ")]
         lines.append(" · ".join([AGENT_LABELS.get(name, name), headline, *details]))
     return lines

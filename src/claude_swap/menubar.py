@@ -45,8 +45,13 @@ NOTIFICATION_BUNDLE_ID = "com.claude-swap.menubar"
 
 
 # Logos come from apps already installed on this Mac (never bundled, never downloaded):
-# Claude accounts -> Claude.app, Codex -> ChatGPT.app. Missing app = no icon.
-AGENT_ICON_APPS = {"claude": "/Applications/Claude.app", "codex": "/Applications/ChatGPT.app"}
+# Claude accounts -> Claude.app, Codex -> ChatGPT.app, Antigravity -> Antigravity.app.
+# Missing app = no icon.
+AGENT_ICON_APPS = {
+    "claude": "/Applications/Claude.app",
+    "codex": "/Applications/ChatGPT.app",
+    "antigravity": "/Applications/Antigravity.app",
+}
 # Clicking an agent line opens where that agent's usage/billing is shown.
 # Agents without a desktop app here: the maker's site icon, fetched once into the cache
 # (dev.meta.ai allows it in robots.txt — checked 2026-11-04).
@@ -55,6 +60,7 @@ AGENT_USAGE_URLS = {
     "claude": "https://claude.ai/settings/usage",
     "codex": "https://chatgpt.com/codex/settings/usage",
     "muse": "https://dev.meta.ai/",
+    "antigravity": "https://antigravity.google/docs/cli/commands/usage",
 }
 
 
@@ -103,9 +109,13 @@ def _download_icon(name: str, out: Path) -> str | None:
 
 # Terminal commands per agent. Codex and Muse keep one login each, so "sign in"
 # replaces that agent's current login; agent-swap only reads their usage.
+# Antigravity is read-only here (no non-interactive login/switch command).
 AGENT_LOGIN_COMMANDS = {"codex": "codex login", "muse": "muse login"}
-AGENT_STATUS_COMMANDS = {"codex": ("Login status", "codex login status"),
-                         "muse": ("Usage details", "muse usage")}
+AGENT_STATUS_COMMANDS = {
+    "codex": ("Login status", "codex login status"),
+    "muse": ("Usage details", "muse usage"),
+    "antigravity": ("List models", "agy models"),
+}
 
 
 def open_in_terminal(command: str) -> None:
@@ -123,9 +133,11 @@ def agent_of_line(line: str) -> str | None:
         return "codex"
     if line.startswith("Muse"):
         return "muse"
+    if line.startswith("Antigravity"):
+        return "antigravity"
     return None
 
-# Codex/Muse usage refresh cadence for the menu bar (seconds).
+# Codex/Muse/Antigravity usage refresh cadence for the menu bar (seconds).
 OTHER_AGENTS_INTERVAL = 300
 
 def ensure_notification_identity(
@@ -190,6 +202,7 @@ class MenuBarSettings:
     auto_switch_enabled: bool = False
     show_codex: bool = True  # Codex usage row in the menu
     show_muse: bool = True  # Muse usage row in the menu
+    show_antigravity: bool = True  # Antigravity status row in the menu
 
     @classmethod
     def load(cls, path: Path) -> "MenuBarSettings":
@@ -921,7 +934,11 @@ def run(switcher) -> int:
 
         def _shown_agents(self) -> list[str]:
             readings = getattr(self, "_other_agents", None) or {}
-            shown = {"codex": self.settings.show_codex, "muse": self.settings.show_muse}
+            shown = {
+                "codex": self.settings.show_codex,
+                "muse": self.settings.show_muse,
+                "antigravity": self.settings.show_antigravity,
+            }
             return [a for a in readings if shown.get(a, True)]
 
         def _agent_menu(self, rumps, agent, reading):
@@ -1048,7 +1065,11 @@ def run(switcher) -> int:
             menu.add(title)
 
             agents = rumps.MenuItem("Agents in menu")
-            for agent, label in (("codex", "Codex"), ("muse", "Muse")):
+            for agent, label in (
+                ("codex", "Codex"),
+                ("muse", "Muse"),
+                ("antigravity", "Antigravity"),
+            ):
                 ch = rumps.MenuItem(label, callback=self._make_toggle_agent(agent),
                                     icon=agent_icon_path(agent), dimensions=[16, 16], template=False)
                 ch.state = 1 if getattr(self.settings, f"show_{agent}") else 0

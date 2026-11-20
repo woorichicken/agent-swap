@@ -29,7 +29,7 @@
 
 - **Switch without logging out.** Keep several Claude accounts and move between them from the Claude Code CLI or the VS Code extension.
 - **Switch before the limit.** `cswap auto` moves to another account before you hit a rate limit.
-- **Every limit in one place.** A live dashboard tracks usage for every account, and `aswap list` adds Codex and Muse.
+- **Every limit in one place.** A live dashboard tracks usage for every account, and `aswap list` adds Codex, Muse, and Antigravity (masked account, login status, and recent 7-day conversations).
 - **Run accounts in parallel.** Session mode keeps more than one account going at the same time.
 - **A macOS menu bar.** Usage at a glance, with a click to switch.
 
@@ -73,14 +73,15 @@ An MIT fork of [claude-swap](https://github.com/realiti4/claude-swap). It keeps 
 existing Claude accounts, data, and the `cswap` command, and adds:
 
 - `aswap` / `agent-swap` commands.
-- Read-only Codex and Muse usage in `aswap list` and the menu bar (Codex 5h /
+- Read-only Codex, Muse, and Antigravity status/usage in `aswap list` and the menu bar (Codex 5h /
   weekly / credits; Muse today's requests, tokens, and estimated cost from local
-  session logs).
+  session logs; Antigravity masked account, login status, and 7-day recent
+  conversations from local `~/.gemini/antigravity-cli/` state).
 - A menu bar grouped by agent: Claude accounts, then one row per agent with a
-  submenu (usage page, sign in / change account in Terminal, status). "Add
+  submenu (usage page, sign in / change account in Terminal for Codex/Muse, status). "Add
   account" covers Claude, Codex, and Muse; Settings → Agents in menu hides rows.
 
-Codex and Muse keep one login each — agent-swap reads their usage but never
+Codex, Muse, and Antigravity keep one login each — agent-swap reads them but never
 switches their accounts.
 
 ## Installation
@@ -165,16 +166,22 @@ cswap list
 ```
 
 The list ends with **Other agents:**, showing the signed-in Codex account's
-5-hour / weekly usage and credits, plus Muse's subscription allowance and today's local usage. A failed
-query displays `unavailable (reason)` rather than 0%; Muse is omitted when not installed.
+5-hour / weekly usage and credits, Muse's subscription allowance and today's local usage,
+and Antigravity's masked account, login state, and recent 7-day conversation count
+(`agy` currently shows model quota only inside its interactive `/usage` TUI, so no
+quota percentage is guessed). A failed query displays `unavailable (reason)` rather
+than 0%; Muse and Antigravity are omitted when not installed.
 Each query times out after 10 seconds and cleans up its child process group.
-These queries only read usage; they never switch Codex or Muse accounts.
+These queries only read local/usage state; they never switch Codex, Muse, or Antigravity accounts.
 
 `aswap list --json` adds an `otherAgents` object keyed by `codex` and, when
-installed, `muse`. Codex includes `primary` / `secondary` (`usedPercent` and
+installed, `muse` and `antigravity`. Codex includes `primary` / `secondary` (`usedPercent` and
 `resetsAt` in Unix seconds), `credits`, and `planType`; Muse includes `allowance`
-and `reason`. Both carry `status` (`ok` or `unavailable`); failures include a
-`reason`. Set `ASWAP_CODEX_BIN` or `ASWAP_MUSE_BIN` to override the executable.
+and `reason`; Antigravity includes `loggedIn`, masked `account`, `conversations`
+(`recent7d` / `total`), `quota` (`null`), and `reason` (`"no_cli_quota_api"`).
+Each carries `status` (`ok` or `unavailable`); failures include a `reason`.
+Set `ASWAP_CODEX_BIN`, `ASWAP_MUSE_BIN`, `ASWAP_MUSE_HOME`, `ASWAP_AGY_BIN`, or
+`ASWAP_AGY_HOME` to override executables or local state directories.
 
 Or let agent-swap auto-pick by remaining quota — `cswap switch --strategy best` (most quota left) or `--strategy next-available` (skip rate-limited accounts).
 
