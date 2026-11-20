@@ -923,6 +923,8 @@ def _isolate_muse_home(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _isolate_agy_home(tmp_path, monkeypatch):
-    """Antigravity 로컬 상태는 ~/.gemini/antigravity-cli 를 읽는다 — 시험은 개발자 홈을 보지 않는다."""
+    """Antigravity 로컬 상태와 캐시는 시험마다 격리한다 — 개발자 홈/캐시를 보지 않는다."""
     if "ASWAP_AGY_HOME" not in os.environ:
         monkeypatch.setenv("ASWAP_AGY_HOME", str(tmp_path / "agy-isolated"))
+    if "ASWAP_AGY_CACHE" not in os.environ:
+        monkeypatch.setenv("ASWAP_AGY_CACHE", str(tmp_path / "agy-cache.json"))

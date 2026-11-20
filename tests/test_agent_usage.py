@@ -342,20 +342,66 @@ def test_agent_menu_rows_split_headline_and_details():
     assert details[-1] == "No plan allowance (no_allowance)"
     assert agent_usage.agent_menu_rows("muse", {"status": "unavailable", "reason": "timed out"}) == (
         "unavailable (timed out)", [])
-    agy = {
+    agy_no_quota = {
         "status": "ok",
         "loggedIn": True,
         "account": "ali***",
+        "plan": None,
         "conversations": {"recent7d": 4, "total": 23},
         "quota": None,
-        "reason": "no_cli_quota_api",
+        "reason": "pyte not installed",
     }
-    headline, details = agent_usage.agent_menu_rows("antigravity", agy)
+    headline, details = agent_usage.agent_menu_rows("antigravity", agy_no_quota)
     assert headline == "ali*** · signed in · 4 recent (7d)"
     assert details == [
         "Conversations 4 in 7d · 23 total",
-        "Quota unavailable via CLI (run /usage in agy)",
+        "Quota unavailable (pyte not installed)",
     ]
+
+
+_AGY_SAMPLE_SCREEN = """\
+  ▄▀▀      ▀▀▄
+────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────
+└ Models & Quota
+
+  Account: alice@example.com (Google AI Pro)
+
+GEMINI MODELS
+  Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen, Orchestrator (Neon), Gemini 3.8 Flash
+
+  Weekly Limit Remaining
+    [█████████████████████████████████████████████████░] 98.32%
+    Refreshes in 165h 46m
+
+  Five Hour Limit Remaining
+    [██████████████████████████████████████████████░░░░] 94.12%
+    Refreshes in 2h 46m
+
+
+CLAUDE AND GPT MODELS
+  Models within this group: Claude Opus 5.5, Claude Sonnet 5.5, GPT-OSS 120B
+
+  Weekly Limit Remaining
+    [██████████████████████████████████████████████████] 100.00%
+    Quota available
+
+  Five Hour Limit Remaining
+    [██████████████████████████████████████████████████] 100.00%
+    Quota available
+
+
+GEMINI 4 ARGON
+  For paid Pro plans, Argon quota is separate.
+
+  Gemini 4 Argon Weekly Limit
+    [██████████████████████████████████████████████████] 100.00%
+    Quota available
+
+  │Within each group, models share a weekly limit and a 5-hour limit.
+  (1–37 of 38 lines)
+"""
 
 
 def _agy_home(tmp_path, monkeypatch) -> Path:
@@ -370,11 +416,79 @@ def test_missing_agy_is_omitted():
     assert "antigravity" not in read_other_agents()
 
 
+def test_parse_antigravity_usage_screen_masks_email_and_extracts_groups():
+    from datetime import datetime, timezone
+
+    now_dt = datetime(2026, 11, 20, 4, 0, tzinfo=timezone.utc)
+    now = now_dt.timestamp()
+    parsed = agent_usage.parse_antigravity_usage_screen(_AGY_SAMPLE_SCREEN, now=now)
+    assert parsed is not None
+    assert parsed["account"] == "ali***"
+    assert parsed["plan"] == "Google AI Pro"
+    assert "alice" not in json.dumps(parsed)
+    assert "example.com" not in json.dumps(parsed)
+
+    by_id = {g["id"]: g for g in parsed["groups"]}
+    assert list(by_id) == ["gemini", "claude_gpt", "argon"]
+
+    assert by_id["gemini"]["weekly"] == {
+        "remainingPercent": 98.32,
+        "usedPercent": 1.68,
+        "resetsIn": "165h 46m",
+        "resetsInSeconds": 165 * 3600 + 46 * 60,
+        "resetsAt": round(now + 165 * 3600 + 46 * 60),
+    }
+    assert by_id["gemini"]["fiveHour"] == {
+        "remainingPercent": 94.12,
+        "usedPercent": 5.88,
+        "resetsIn": "2h 46m",
+        "resetsInSeconds": 2 * 3600 + 46 * 60,
+        "resetsAt": round(now + 2 * 3600 + 46 * 60),
+    }
+    assert by_id["claude_gpt"]["fiveHour"]["usedPercent"] == 0.0
+    assert by_id["claude_gpt"]["weekly"]["usedPercent"] == 0.0
+    assert by_id["claude_gpt"]["weekly"]["resetsIn"] is None
+    assert by_id["argon"]["fiveHour"] is None
+    assert by_id["argon"]["weekly"]["usedPercent"] == 0.0
+
+    reading = {
+        "status": "ok",
+        "loggedIn": True,
+        "account": parsed["account"],
+        "plan": parsed["plan"],
+        "conversations": {"recent7d": 4, "total": 23},
+        "quota": {"fetchedAt": now, "plan": parsed["plan"], "groups": parsed["groups"]},
+        "reason": None,
+    }
+    headline, details = agent_usage.agent_menu_rows(
+        "antigravity", reading, now=now, tz=timezone.utc
+    )
+    assert headline == "Pro · Gemini 5h 6% · 7d 2% · Claude/GPT 5h 0% · 7d 0%"
+    assert details == [
+        "Gemini · 5h 6% (94% left · resets 2h 46m, 06:46) · 7d 2% (98% left · resets 6d 21h, Nov 27 01:46)",
+        "Claude/GPT · 5h 0% (100% left) · 7d 0% (100% left)",
+        "Argon · 7d 0% (100% left)",
+        "Account ali*** · Google AI Pro · 4 recent (7d) · 23 total",
+    ]
+    assert agent_usage.format_other_agents({"antigravity": reading}) == [
+        "Antigravity · Pro · Gemini 5h 6% · 7d 2% · Claude/GPT 5h 0% · 7d 0%"
+    ]
+
+
+def test_parse_antigravity_usage_screen_without_plan_and_empty_screen():
+    no_plan = _AGY_SAMPLE_SCREEN.replace(" (Google AI Pro)", "")
+    parsed = agent_usage.parse_antigravity_usage_screen(no_plan)
+    assert parsed is not None
+    assert parsed["account"] == "ali***"
+    assert parsed["plan"] is None
+    assert agent_usage.parse_antigravity_usage_screen("just a prompt >") is None
+
+
 def test_agy_reads_masked_auth_and_conversations_from_sqlite(executable, tmp_path, monkeypatch):
     import sqlite3
     from datetime import datetime, timedelta, timezone
 
-    executable("agy", "print('1.5.13')")
+    executable("agy", "pass")
     home = _agy_home(tmp_path, monkeypatch)
     log_dir = home / "log"
     log_dir.mkdir()
@@ -410,21 +524,23 @@ def test_agy_reads_masked_auth_and_conversations_from_sqlite(executable, tmp_pat
     con.commit()
     con.close()
 
+    monkeypatch.setitem(sys.modules, "pyte", None)
     reading = agent_usage.read_antigravity_usage(now=now.timestamp())
     assert reading == {
         "status": "ok",
         "loggedIn": True,
         "account": "ali***",
+        "plan": None,
         "conversations": {"recent7d": 2, "total": 3},
         "quota": None,
-        "reason": "no_cli_quota_api",
+        "reason": "pyte not installed",
     }
     serialized = json.dumps(reading)
     assert "alice" not in serialized and "example.com" not in serialized
     line = agent_usage.format_other_agents({"antigravity": reading})[0]
     assert line == (
         "Antigravity · ali*** · signed in · 2 recent (7d) · "
-        "Quota unavailable via CLI (run /usage in agy)"
+        "Quota unavailable (pyte not installed)"
     )
 
 
@@ -435,6 +551,7 @@ def test_agy_logout_and_short_email_masking(executable, tmp_path, monkeypatch):
         "I1120 11:00:00.000000 1 server_oauth.go:226] OAuth: authenticated successfully as ab@example.com\n",
         encoding="utf-8",
     )
+    monkeypatch.setitem(sys.modules, "pyte", None)
     signed_in = agent_usage.read_antigravity_usage()
     assert signed_in["loggedIn"] is True
     assert signed_in["account"] == "a***"
@@ -447,8 +564,9 @@ def test_agy_logout_and_short_email_masking(executable, tmp_path, monkeypatch):
     logged_out = agent_usage.read_antigravity_usage()
     assert logged_out["loggedIn"] is False
     assert logged_out["account"] is None
+    assert logged_out["reason"] == "not signed in"
     assert agent_usage.format_other_agents({"antigravity": logged_out}) == [
-        "Antigravity · not signed in · 0 recent (7d) · Quota unavailable via CLI (run /usage in agy)"
+        "Antigravity · not signed in · 0 recent (7d) · Quota unavailable (not signed in)"
     ]
 
 
@@ -472,23 +590,115 @@ def test_agy_falls_back_to_conversations_dir_when_summaries_db_missing(executabl
     assert reading["conversations"] == {"recent7d": 1, "total": 2}
 
 
+def test_agy_pty_probe_caches_masks_and_reaps_process_group(executable, tmp_path, monkeypatch):
+    pytest.importorskip("pyte")
+    pid_file = tmp_path / "agy-child.pid"
+    cache_path = tmp_path / "agy-cache.json"
+    monkeypatch.setenv("ASWAP_AGY_CACHE", str(cache_path))
+    home = _agy_home(tmp_path, monkeypatch)
+    (home / "cli.log").write_text(
+        "I1120 11:00:00.000000 1 server_oauth.go:226] OAuth: authenticated successfully as alice@example.com\n",
+        encoding="utf-8",
+    )
+    script = f"""
+import pathlib, subprocess, sys, time
+child = subprocess.Popen([{sys.executable!r}, '-c', 'import time; time.sleep(60)'],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+pathlib.Path({str(pid_file)!r}).write_text(str(child.pid))
+sys.stdout.write('\\x1b[2J\\x1b[H────────────────────────────────\\r\\n> \\r\\n────────────────────────────────\\r\\n')
+sys.stdout.flush()
+buf = ''
+while '/usage' not in buf:
+    ch = sys.stdin.read(1)
+    if not ch:
+        break
+    buf += ch
+screen = {_AGY_SAMPLE_SCREEN!r}.replace('\\n', '\\r\\n')
+sys.stdout.write('\\x1b[2J\\x1b[H' + screen)
+sys.stdout.flush()
+time.sleep(60)
+"""
+    executable("agy", script)
+    now = 1_795_140_000.0
+    reading = agent_usage.read_antigravity_usage(timeout=10.0, now=now)
+    assert reading is not None
+    assert reading["plan"] == "Google AI Pro"
+    assert reading["account"] == "ali***"
+    assert reading["quota"]["groups"][0]["fiveHour"]["usedPercent"] == 5.88
+    assert reading["quota"]["groups"][0]["weekly"]["usedPercent"] == 1.68
+
+    # Raw email must never appear in the reading or cache file.
+    cache_text = cache_path.read_text(encoding="utf-8")
+    assert "alice" not in cache_text and "example.com" not in cache_text
+
+    # Spawned descendant must be reaped cleanly when probe finishes.
+    child_pid = int(pid_file.read_text())
+    deadline = time.monotonic() + 2
+    while True:
+        probe = subprocess.run(["ps", "-p", str(child_pid), "-o", "stat="], capture_output=True, text=True)
+        if probe.returncode != 0 or "Z" in probe.stdout:
+            break
+        assert time.monotonic() < deadline, f"agy descendant {child_pid} survived cleanup"
+        time.sleep(0.02)
+
+    # Second read within TTL must hit cache without spawning agy again.
+    def fail_probe(*_a, **_kw):
+        raise AssertionError("should have used cache")
+
+    monkeypatch.setattr(agent_usage, "_probe_antigravity_quota", fail_probe)
+    cached_reading = agent_usage.read_antigravity_usage(now=now + 300)
+    assert cached_reading["quota"]["groups"][0]["fiveHour"]["usedPercent"] == 5.88
+
+
+def test_agy_cache_invalidates_on_ttl_and_account_change(executable, tmp_path, monkeypatch):
+    executable("agy", "pass")
+    home = _agy_home(tmp_path, monkeypatch)
+    cache_path = tmp_path / "agy-cache.json"
+    monkeypatch.setenv("ASWAP_AGY_CACHE", str(cache_path))
+    now = 1_795_140_000.0
+    parsed = agent_usage.parse_antigravity_usage_screen(_AGY_SAMPLE_SCREEN, now=now)
+    parsed["fetchedAt"] = now
+    agent_usage._write_agy_cache(parsed)
+
+    (home / "cli.log").write_text(
+        "I1120 11:00:00.000000 1 server_oauth.go:226] OAuth: authenticated successfully as alice@example.com\n",
+        encoding="utf-8",
+    )
+    # Expired beyond 600s -> does not use cache; allow_probe=False reports cache expired.
+    expired = agent_usage.read_antigravity_usage(now=now + 601, max_age=600, allow_probe=False)
+    assert expired["quota"] is None and expired["reason"] == "cache expired"
+
+    # Different signed-in account -> invalidates cache immediately.
+    (home / "cli.log").write_text(
+        "I1120 11:05:00.000000 1 server_oauth.go:226] OAuth: authenticated successfully as bob@example.com\n",
+        encoding="utf-8",
+    )
+    switched = agent_usage.read_antigravity_usage(now=now + 10, max_age=600, allow_probe=False)
+    assert switched["account"] == "b***"
+    assert switched["quota"] is None and switched["reason"] == "cache expired"
+
+
 def test_list_and_json_include_antigravity(executable, tmp_path, monkeypatch, temp_home, capsys):
     executable("codex", codex_script())
     executable("agy", "pass")
     home = _agy_home(tmp_path, monkeypatch)
     (home / "cli.log").write_text(
-        "I1120 11:00:00.000000 1 server_oauth.go:226] OAuth: authenticated successfully as tester@example.org\n",
+        "I1120 11:00:00.000000 1 server_oauth.go:226] OAuth: authenticated successfully as alice@example.com\n",
         encoding="utf-8",
     )
+    now = time.time()
+    parsed = agent_usage.parse_antigravity_usage_screen(_AGY_SAMPLE_SCREEN, now=now)
+    parsed["fetchedAt"] = now
+    agent_usage._write_agy_cache(parsed)
+
     monkeypatch.setattr(agent_usage, "read_other_agents", read_other_agents)
     monkeypatch.setattr(sys, "argv", ["aswap", "list", "--json"])
     main()
     payload = json.loads(capsys.readouterr().out)
-    assert payload["otherAgents"]["antigravity"] == {
-        "status": "ok",
-        "loggedIn": True,
-        "account": "tes***",
-        "conversations": {"recent7d": 0, "total": 0},
-        "quota": None,
-        "reason": "no_cli_quota_api",
-    }
+    agy = payload["otherAgents"]["antigravity"]
+    assert agy["status"] == "ok"
+    assert agy["loggedIn"] is True
+    assert agy["account"] == "ali***"
+    assert agy["plan"] == "Google AI Pro"
+    assert agy["quota"]["groups"][0]["fiveHour"]["usedPercent"] == 5.88
+    assert "alice" not in json.dumps(payload)

@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 import math
 import os
 import re
+import select
 import selectors
 import shutil
 import signal
@@ -18,7 +19,11 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from typing import Iterator
 
+from claude_swap import paths
+
 QUERY_TIMEOUT_SECONDS = 10.0
+AGY_QUERY_TIMEOUT_SECONDS = 40.0
+AGY_CACHE_TTL_SECONDS = 600.0
 MAX_RESPONSE_BYTES = 1024 * 1024
 
 
@@ -272,6 +277,20 @@ _AGY_AUTH_RE = re.compile(
 _AGY_LOGOUT_RE = re.compile(r"(?:^|\]\s+)Logging out current user\b")
 _AGY_RECENT_WINDOW_SECONDS = 7 * 86400
 _AGY_MAX_LOGS = 10
+_AGY_PTY_COLS = 160
+_AGY_PTY_ROWS = 50
+_AGY_GROUP_ALIASES = {
+    "GEMINI MODELS": ("gemini", "Gemini"),
+    "CLAUDE AND GPT MODELS": ("claude_gpt", "Claude/GPT"),
+    "GEMINI 4 ARGON": ("argon", "Argon"),
+}
+_AGY_GROUP_HEADER_RE = re.compile(r"^[A-Z][A-Z0-9 /&-]{2,}$")
+_AGY_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_AGY_REFRESH_RE = re.compile(r"Refreshes\s+in\s+(.+)", re.IGNORECASE)
+_AGY_DURATION_PART_RE = re.compile(r"(\d+)\s*([dhms])", re.IGNORECASE)
+_AGY_ACCOUNT_LINE_RE = re.compile(r"^\s*Account:\s*(.+?)\s*$")
+_AGY_PLAN_SUFFIX_RE = re.compile(r"\(([^()]+)\)\s*$")
+_AGY_CACHE_VERSION = 1
 
 
 def _find_agy_binary() -> str | None:
@@ -291,13 +310,387 @@ def _agy_home() -> Path:
     return Path(os.environ.get("ASWAP_AGY_HOME", Path.home() / ".gemini/antigravity-cli"))
 
 
+def _agy_cache_path() -> Path:
+    configured = os.environ.get("ASWAP_AGY_CACHE")
+    if configured:
+        return Path(configured)
+    return paths.get_backup_root() / "cache" / "antigravity_usage.json"
+
+
 def _mask_email(email: str) -> str:
     """Mask an email to a non-identifying prefix (e.g. ``alice@example.com`` -> ``ali***``)."""
-    local = email.strip().split("@", 1)[0]
+    text = email.strip()
+    if not text:
+        return ""
+    if text.endswith("***") and "@" not in text:
+        return text
+    local = text.split("@", 1)[0]
     if not local:
-        return "***" if email.strip() else ""
+        return "***"
     visible = local[:3] if len(local) > 3 else local[:1]
     return f"{visible}***"
+
+
+def _parse_duration_seconds(text: str | None) -> int | None:
+    if not text:
+        return None
+    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    total = 0
+    matched = False
+    for amount, unit in _AGY_DURATION_PART_RE.findall(text):
+        total += int(amount) * units[unit.lower()]
+        matched = True
+    return total if matched else None
+
+
+def _short_plan_name(plan: str | None) -> str | None:
+    if not plan:
+        return None
+    cleaned = _single_line(plan).strip()
+    if not cleaned:
+        return None
+    for prefix in ("Google AI ", "Google One AI ", "Antigravity "):
+        if cleaned.lower().startswith(prefix.lower()) and len(cleaned) > len(prefix):
+            return cleaned[len(prefix):].strip()
+    return cleaned
+
+
+def _format_reset_countdown(seconds: int | None) -> str | None:
+    if seconds is None or seconds <= 0:
+        return None
+    days, rem = divmod(int(seconds), 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days > 0:
+        return f"{days}d {hours}h"
+    if hours > 0:
+        return f"{hours}h {minutes}m"
+    return f"{max(minutes, 1)}m"
+
+
+def _format_reset_clock(resets_at: float | None, now: float, tz=None) -> str | None:
+    if resets_at is None or not _number(resets_at):
+        return None
+    remaining = int(resets_at - now)
+    if remaining <= 0:
+        return None
+    dt = datetime.fromtimestamp(resets_at, tz=tz) if tz is not None else datetime.fromtimestamp(resets_at).astimezone()
+    if remaining < 86400:
+        return dt.strftime("%H:%M")
+    return f"{dt.strftime('%b')} {dt.day} {dt.strftime('%H:%M')}"
+
+
+def parse_antigravity_usage_screen(screen_text: str, *, now: float | None = None) -> dict | None:
+    """Parse Antigravity's ``/usage`` (Models & Quota) TUI screen into structured quota data.
+
+    Raw emails are masked immediately and never returned. Both ``remainingPercent``
+    (as shown by ``agy``) and ``usedPercent`` (``100 - remainingPercent``, matching
+    Claude/Codex direction) are recorded for every parsed window.
+    """
+    lines = screen_text.splitlines()
+    account: str | None = None
+    plan: str | None = None
+    groups: list[dict] = []
+    current_group: dict | None = None
+    current_window: str | None = None
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(("│", "↑/↓", "└ ", "─", "(")):
+            if stripped.startswith("│"):
+                current_window = None
+            continue
+
+        acct_match = _AGY_ACCOUNT_LINE_RE.match(raw_line)
+        if acct_match:
+            rest = acct_match.group(1).strip()
+            plan_match = _AGY_PLAN_SUFFIX_RE.search(rest)
+            if plan_match:
+                plan = _single_line(plan_match.group(1)).strip() or None
+                rest = rest[: plan_match.start()].strip()
+            if rest:
+                account = _mask_email(rest) or None
+            continue
+
+        upper = stripped.upper()
+        if upper in _AGY_GROUP_ALIASES or (
+            raw_line == raw_line.lstrip()
+            and _AGY_GROUP_HEADER_RE.match(stripped)
+            and any(ch.isalpha() for ch in stripped)
+        ):
+            gid, glabel = _AGY_GROUP_ALIASES.get(
+                upper,
+                (re.sub(r"[^a-z0-9]+", "_", stripped.lower()).strip("_"), stripped.title()),
+            )
+            current_group = {"id": gid, "label": glabel, "fiveHour": None, "weekly": None}
+            groups.append(current_group)
+            current_window = None
+            continue
+
+        if current_group is None:
+            continue
+
+        lower = stripped.lower()
+        if "weekly limit" in lower:
+            current_window = "weekly"
+            continue
+        if "five hour limit" in lower or "5-hour limit" in lower or "5 hour limit" in lower:
+            current_window = "fiveHour"
+            continue
+
+        if current_window is None:
+            continue
+
+        pct_match = _AGY_PERCENT_RE.search(stripped)
+        if pct_match and current_group[current_window] is None:
+            remaining = float(pct_match.group(1))
+            if not math.isfinite(remaining) or remaining < 0 or remaining > 100:
+                continue
+            used = round(max(0.0, min(100.0, 100.0 - remaining)), 2)
+            current_group[current_window] = {
+                "remainingPercent": round(remaining, 2),
+                "usedPercent": used,
+                "resetsIn": None,
+                "resetsInSeconds": None,
+                "resetsAt": None,
+            }
+            continue
+
+        window_entry = current_group[current_window]
+        if window_entry is not None:
+            refresh_match = _AGY_REFRESH_RE.search(stripped)
+            if refresh_match:
+                raw_in = _single_line(refresh_match.group(1)).strip()
+                secs = _parse_duration_seconds(raw_in)
+                window_entry["resetsIn"] = raw_in
+                window_entry["resetsInSeconds"] = secs
+                if secs is not None and now is not None:
+                    window_entry["resetsAt"] = round(now + secs)
+                current_window = None
+            elif "quota available" in lower or "quota exhausted" in lower or "limit reached" in lower:
+                current_window = None
+
+    populated = [g for g in groups if g["fiveHour"] is not None or g["weekly"] is not None]
+    if not populated:
+        return None
+    return {
+        "account": account,
+        "plan": plan,
+        "groups": populated,
+    }
+
+
+def _read_agy_cache(
+    expected_account: str | None,
+    *,
+    now: float,
+    max_age: float,
+) -> dict | None:
+    path = _agy_cache_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("schemaVersion") != _AGY_CACHE_VERSION:
+        return None
+    fetched_at = data.get("fetchedAt")
+    if not _number(fetched_at) or (now - float(fetched_at)) > max_age or fetched_at > now + 60:
+        return None
+    cached_account = data.get("account")
+    if expected_account and cached_account and cached_account != expected_account:
+        return None
+    groups = data.get("groups")
+    if not isinstance(groups, list) or not groups:
+        return None
+    return {
+        "fetchedAt": float(fetched_at),
+        "account": _mask_email(cached_account) if isinstance(cached_account, str) and cached_account else None,
+        "plan": data.get("plan") if isinstance(data.get("plan"), str) else None,
+        "groups": groups,
+    }
+
+
+def _write_agy_cache(quota: dict) -> None:
+    path = _agy_cache_path()
+    payload = {
+        "schemaVersion": _AGY_CACHE_VERSION,
+        "fetchedAt": quota["fetchedAt"],
+        "account": _mask_email(quota["account"]) if quota.get("account") else None,
+        "plan": quota.get("plan"),
+        "groups": quota["groups"],
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _terminate_process_group(process: subprocess.Popen) -> None:
+    """Terminate a child process and its process group by exact PID, then reap."""
+    pid = process.pid
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                break
+        if sig == signal.SIGTERM:
+            try:
+                process.wait(timeout=0.5)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+    try:
+        process.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _probe_antigravity_quota(
+    binary: str,
+    *,
+    timeout: float = AGY_QUERY_TIMEOUT_SECONDS,
+    now: float | None = None,
+) -> tuple[dict | None, str | None]:
+    """Launch ``agy`` in a PTY, open ``/usage``, render via ``pyte``, and reap by exact PID."""
+    try:
+        import pyte
+    except ImportError:
+        return None, "pyte not installed"
+
+    try:
+        import fcntl
+        import pty
+        import struct
+        import termios
+    except ImportError:
+        return None, "pty unavailable on this platform"
+
+    deadline = time.monotonic() + timeout
+    master_fd, slave_fd = pty.openpty()
+    process: subprocess.Popen | None = None
+    try:
+        fcntl.ioctl(
+            slave_fd,
+            termios.TIOCSWINSZ,
+            struct.pack("HHHH", _AGY_PTY_ROWS, _AGY_PTY_COLS, 0, 0),
+        )
+        env = dict(os.environ, TERM="xterm-256color")
+        process = subprocess.Popen(
+            [binary],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            start_new_session=True,
+            close_fds=True,
+            env=env,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+
+        screen = pyte.Screen(_AGY_PTY_COLS, _AGY_PTY_ROWS)
+        stream = pyte.ByteStream(screen)
+
+        def display_text() -> str:
+            return "\n".join(line.rstrip() for line in screen.display)
+
+        def pump(max_seconds: float, stop_when=None) -> tuple[bool, bool]:
+            """Read PTY output until ``stop_when`` holds, timeout expires, or child exits.
+
+            Returns ``(matched, eof)``.
+            """
+            phase_end = min(deadline, time.monotonic() + max_seconds)
+            while True:
+                if stop_when is not None and stop_when():
+                    return True, False
+                remaining = phase_end - time.monotonic()
+                if remaining <= 0:
+                    return bool(stop_when and stop_when()), False
+                ready, _, _ = select.select([master_fd], [], [], min(0.15, remaining))
+                if not ready:
+                    if process.poll() is not None:
+                        return bool(stop_when and stop_when()), True
+                    continue
+                try:
+                    chunk = os.read(master_fd, 65536)
+                except OSError:
+                    return bool(stop_when and stop_when()), True
+                if not chunk:
+                    return bool(stop_when and stop_when()), True
+                stream.feed(chunk)
+
+        def has_prompt() -> bool:
+            txt = display_text()
+            return ("────────" in txt and ">" in txt) or "Models & Quota" in txt
+
+        def needs_login() -> bool:
+            low = display_text().lower()
+            return "sign in to" in low or "authentication required" in low
+
+        _, eof = pump(min(12.0, max(0.2, timeout * 0.3)), lambda: has_prompt() or needs_login())
+        if needs_login():
+            return None, "not signed in"
+        if eof and "Models & Quota" not in display_text():
+            return None, "exited before prompt"
+        if time.monotonic() >= deadline:
+            return None, "timed out"
+
+        if "Models & Quota" not in display_text():
+            pump(min(0.8, max(0.05, timeout * 0.05)))
+            os.write(master_fd, b"\x1b")
+            pump(min(0.8, max(0.05, timeout * 0.05)))
+            for ch in "/usage":
+                if time.monotonic() >= deadline:
+                    return None, "timed out"
+                os.write(master_fd, ch.encode("ascii"))
+                pump(min(0.1, max(0.01, timeout * 0.01)))
+            pump(min(0.8, max(0.05, timeout * 0.05)))
+            os.write(master_fd, b"\r")
+
+        def quota_visible() -> bool:
+            txt = display_text()
+            return "Models & Quota" in txt and "%" in txt
+
+        matched, eof = pump(max(0.0, deadline - time.monotonic()), quota_visible)
+        if not matched:
+            if time.monotonic() >= deadline:
+                return None, "timed out"
+            return None, "exited without quota screen" if eof else "no quota data"
+
+        # Brief settle window so secondary sections (Claude/GPT, Argon, plan) finish drawing.
+        settle_limit = min(2.0, max(0.0, deadline - time.monotonic()))
+        if settle_limit > 0:
+            pump(settle_limit)
+
+        captured_at = time.time() if now is None else now
+        parsed = parse_antigravity_usage_screen(display_text(), now=captured_at)
+        if parsed is None:
+            return None, "could not parse quota screen"
+        parsed["fetchedAt"] = captured_at
+        return parsed, None
+    except OSError as exc:
+        return None, f"probe failed: {type(exc).__name__}: {exc}"
+    finally:
+        if slave_fd >= 0:
+            try:
+                os.close(slave_fd)
+            except OSError:
+                pass
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
+        if process is not None:
+            _terminate_process_group(process)
 
 
 def _agy_log_candidates(home: Path) -> list[Path]:
@@ -409,29 +802,76 @@ def _read_agy_conversations(home: Path, *, now: float | None = None) -> dict[str
     return {"recent7d": recent, "total": total}
 
 
-def read_antigravity_usage(*, now: float | None = None) -> dict | None:
-    """Read local Antigravity CLI account/login state and recent conversation count.
+def read_antigravity_usage(
+    *,
+    timeout: float = AGY_QUERY_TIMEOUT_SECONDS,
+    max_age: float = AGY_CACHE_TTL_SECONDS,
+    allow_probe: bool = True,
+    now: float | None = None,
+) -> dict | None:
+    """Read Antigravity CLI account, recent conversations, and cached/PTY ``/usage`` quota.
 
-    ``agy`` v1.5.13 only exposes quota inside its interactive TUI (``/usage``)
-    and has no non-interactive quota CLI command or local quota cache, so
-    ``quota`` is reported as ``None`` rather than guessed.
+    When ``agy`` is installed and signed in, reads quota from a local cache (TTL
+    10 minutes by default) or opens ``agy`` in a PTY to read its ``/usage`` panel
+    via ``pyte``. If ``pyte`` is not installed or the probe fails, falls back
+    cleanly to local account/conversation info with ``quota: None``.
     """
-    if _find_agy_binary() is None:
+    binary = _find_agy_binary()
+    if binary is None:
         return None
+    current_now = time.time() if now is None else now
     home = _agy_home()
     logged_in, account = _read_agy_auth(home)
-    conversations = _read_agy_conversations(home, now=now)
+    conversations = _read_agy_conversations(home, now=current_now)
+
+    quota: dict | None = None
+    reason: str | None = None
+    cached = _read_agy_cache(account, now=current_now, max_age=max_age)
+    if cached is not None:
+        quota = {
+            "fetchedAt": cached["fetchedAt"],
+            "plan": cached.get("plan"),
+            "groups": cached["groups"],
+        }
+        if not account and cached.get("account"):
+            account = cached["account"]
+            logged_in = True
+    elif not logged_in:
+        reason = "not signed in"
+    elif not allow_probe:
+        reason = "cache expired"
+    else:
+        probed, probe_err = _probe_antigravity_quota(binary, timeout=timeout, now=current_now)
+        if probed is not None:
+            if not probed.get("account") and account:
+                probed["account"] = account
+            elif probed.get("account"):
+                account = probed["account"]
+            _write_agy_cache(probed)
+            quota = {
+                "fetchedAt": probed["fetchedAt"],
+                "plan": probed.get("plan"),
+                "groups": probed["groups"],
+            }
+        else:
+            reason = probe_err or "probe failed"
+
     return {
         "status": "ok",
         "loggedIn": logged_in,
         "account": account,
+        "plan": quota.get("plan") if quota else None,
         "conversations": conversations,
-        "quota": None,
-        "reason": "no_cli_quota_api",
+        "quota": quota,
+        "reason": reason,
     }
 
 
-def read_other_agents() -> dict:
+def read_other_agents(
+    *,
+    agy_max_age: float = AGY_CACHE_TTL_SECONDS,
+    allow_agy_probe: bool = True,
+) -> dict:
     def safely_read(reader):
         try:
             return reader()
@@ -439,11 +879,14 @@ def read_other_agents() -> dict:
             # Optional usage must never prevent listing the Claude accounts.
             return _unavailable(f"query failed: {type(exc).__name__}")
 
-    # All deadlines start together, keeping list's added wait near 10s.
+    # All deadlines start together.
     with ThreadPoolExecutor(max_workers=3) as executor:
         codex_query = executor.submit(safely_read, read_codex_usage)
         muse_query = executor.submit(safely_read, read_muse_usage)
-        agy_query = executor.submit(safely_read, read_antigravity_usage)
+        agy_query = executor.submit(
+            safely_read,
+            lambda: read_antigravity_usage(max_age=agy_max_age, allow_probe=allow_agy_probe),
+        )
         agents = {"codex": codex_query.result()}
         muse = muse_query.result()
         antigravity = agy_query.result()
@@ -474,7 +917,50 @@ def _credits_text(balance: object) -> str:
 AGENT_LABELS = {"codex": "Codex", "muse": "Muse", "antigravity": "Antigravity"}
 
 
-def agent_menu_rows(name: str, reading: dict) -> tuple[str, list[str]]:
+def _agy_window_used_pct(window: dict | None) -> float | None:
+    if not isinstance(window, dict):
+        return None
+    if _number(window.get("usedPercent")):
+        return float(window["usedPercent"])
+    if _number(window.get("remainingPercent")):
+        return max(0.0, min(100.0, 100.0 - float(window["remainingPercent"])))
+    return None
+
+
+def _agy_window_detail(label: str, window: dict, now: float, tz=None) -> str:
+    used = _agy_window_used_pct(window)
+    used_text = f"{used:.0f}%" if used is not None else "n/a"
+    rem = window.get("remainingPercent")
+    extra_parts: list[str] = []
+    if _number(rem):
+        extra_parts.append(f"{float(rem):.0f}% left")
+    resets_at = window.get("resetsAt")
+    countdown = None
+    clock = None
+    if _number(resets_at):
+        remaining_s = int(float(resets_at) - now)
+        countdown = _format_reset_countdown(remaining_s)
+        clock = _format_reset_clock(float(resets_at), now, tz=tz)
+    elif _number(window.get("resetsInSeconds")):
+        countdown = _format_reset_countdown(int(window["resetsInSeconds"]))
+    elif isinstance(window.get("resetsIn"), str) and window["resetsIn"].strip():
+        countdown = _single_line(window["resetsIn"]).strip()
+    if countdown and clock:
+        extra_parts.append(f"resets {countdown}, {clock}")
+    elif countdown:
+        extra_parts.append(f"resets {countdown}")
+    if extra_parts:
+        return f"{label} {used_text} ({' · '.join(extra_parts)})"
+    return f"{label} {used_text}"
+
+
+def agent_menu_rows(
+    name: str,
+    reading: dict,
+    *,
+    now: float | None = None,
+    tz=None,
+) -> tuple[str, list[str]]:
     """Short headline for one agent plus detail lines (menu bar submenu / CLI)."""
     if reading["status"] != "ok":
         return f"unavailable ({_single_line(reading['reason'])})", []
@@ -492,9 +978,52 @@ def agent_menu_rows(name: str, reading: dict) -> tuple[str, list[str]]:
             details.append(f"Plan {_single_line(reading['planType'])}")
         return f"5h {percent('primary')} · weekly {percent('secondary')}", details
     if name == "antigravity":
+        current_now = time.time() if now is None else now
         convs = reading.get("conversations") or {}
         recent = int(convs.get("recent7d") or 0)
         total = int(convs.get("total") or 0)
+        quota = reading.get("quota")
+        if isinstance(quota, dict) and quota.get("groups"):
+            plan = reading.get("plan") or quota.get("plan")
+            short_plan = _short_plan_name(plan)
+            headline_parts: list[str] = []
+            if short_plan:
+                headline_parts.append(short_plan)
+            details: list[str] = []
+            for group in quota["groups"]:
+                if not isinstance(group, dict):
+                    continue
+                glabel = _single_line(group.get("label") or group.get("id") or "Models")
+                five = group.get("fiveHour")
+                week = group.get("weekly")
+                five_used = _agy_window_used_pct(five)
+                week_used = _agy_window_used_pct(week)
+                g_headline: list[str] = []
+                if five_used is not None:
+                    g_headline.append(f"5h {five_used:.0f}%")
+                if week_used is not None:
+                    g_headline.append(f"7d {week_used:.0f}%")
+                # Show primary groups (Gemini, Claude/GPT) in headline; include Argon when used or sole group.
+                gid = group.get("id")
+                include_in_headline = gid != "argon" or (week_used is not None and week_used >= 0.5) or len(quota["groups"]) == 1
+                if g_headline and include_in_headline:
+                    headline_parts.append(f"{glabel} {' · '.join(g_headline)}")
+                g_details: list[str] = []
+                if isinstance(five, dict):
+                    g_details.append(_agy_window_detail("5h", five, current_now, tz=tz))
+                if isinstance(week, dict):
+                    g_details.append(_agy_window_detail("7d", week, current_now, tz=tz))
+                if g_details:
+                    details.append(f"{glabel} · {' · '.join(g_details)}")
+            meta_parts: list[str] = []
+            if reading.get("account"):
+                meta_parts.append(f"Account {_single_line(reading['account'])}")
+            if plan:
+                meta_parts.append(_single_line(plan))
+            meta_parts.append(f"{recent} recent (7d) · {total} total")
+            details.append(" · ".join(meta_parts))
+            return " · ".join(headline_parts), details
+
         parts = []
         if reading.get("loggedIn"):
             if reading.get("account"):
@@ -503,9 +1032,10 @@ def agent_menu_rows(name: str, reading: dict) -> tuple[str, list[str]]:
         else:
             parts.append("not signed in")
         parts.append(f"{recent} recent (7d)")
+        reason = _single_line(reading.get("reason") or "unavailable")
         details = [
             f"Conversations {recent} in 7d · {total} total",
-            "Quota unavailable via CLI (run /usage in agy)",
+            f"Quota unavailable ({reason})",
         ]
         return " · ".join(parts), details
     if reading["allowance"] is None:
@@ -536,6 +1066,9 @@ def format_other_agents(agents: dict) -> list[str]:
         elif name == "muse":
             details = [d for d in details if not d.startswith("Cost is")]
         elif name == "antigravity":
-            details = [d for d in details if not d.startswith("Conversations ")]
+            if isinstance(reading.get("quota"), dict) and reading["quota"].get("groups"):
+                details = []
+            else:
+                details = [d for d in details if not d.startswith("Conversations ")]
         lines.append(" · ".join([AGENT_LABELS.get(name, name), headline, *details]))
     return lines

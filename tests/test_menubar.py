@@ -663,9 +663,10 @@ def test_agent_of_line_and_usage_urls():
     assert menubar.agent_of_line("ChatGPT Codex · 5h 0%") == "codex"
     assert menubar.agent_of_line("Muse · today 1 req") == "muse"
     assert menubar.agent_of_line("Codex · 5h 0%") == "codex"
-    assert menubar.agent_of_line("Antigravity · ali*** · signed in · 2 recent (7d)") == "antigravity"
+    assert menubar.agent_of_line("Antigravity · Pro · Gemini 5h 6% · 7d 2%") == "antigravity"
     assert menubar.agent_of_line("Other") is None
     assert set(menubar.AGENT_USAGE_URLS) == {"claude", "codex", "muse", "antigravity"}
+    assert menubar.ANTIGRAVITY_INTERVAL >= 600
 
 
 def test_agent_login_commands_open_in_terminal(monkeypatch):
