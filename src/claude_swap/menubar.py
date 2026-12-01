@@ -61,6 +61,7 @@ AGENT_USAGE_URLS = {
     "codex": "https://chatgpt.com/codex/settings/usage",
     "muse": "https://dev.meta.ai/",
     "antigravity": "https://antigravity.google/docs/cli/commands/usage",
+    "byteplus": "https://console.byteplus.com/ark/region:ark+ap-southeast-1/subscription/coding-plan",
 }
 
 
@@ -115,6 +116,7 @@ AGENT_STATUS_COMMANDS = {
     "codex": ("Login status", "codex login status"),
     "muse": ("Usage details", "muse usage"),
     "antigravity": ("List models", "agy models"),
+    "byteplus": ("Usage details", "arkcli usage plan"),
 }
 
 
@@ -135,9 +137,11 @@ def agent_of_line(line: str) -> str | None:
         return "muse"
     if line.startswith("Antigravity"):
         return "antigravity"
+    if line.startswith("BytePlus"):
+        return "byteplus"
     return None
 
-# Codex/Muse usage refresh cadence for the menu bar (seconds).
+# Codex/Muse/Antigravity/BytePlus usage refresh cadence for the menu bar (seconds).
 OTHER_AGENTS_INTERVAL = 300
 # Antigravity spawns `agy` in a PTY to read `/usage` — refresh at most every 10 minutes.
 ANTIGRAVITY_INTERVAL = 600
@@ -205,6 +209,7 @@ class MenuBarSettings:
     show_codex: bool = True  # Codex usage row in the menu
     show_muse: bool = True  # Muse usage row in the menu
     show_antigravity: bool = True  # Antigravity status row in the menu
+    show_byteplus: bool = True  # BytePlus Coding Plan usage row in the menu
 
     @classmethod
     def load(cls, path: Path) -> "MenuBarSettings":
@@ -746,7 +751,7 @@ def run(switcher) -> int:
                 self._refreshing = False
 
         def _refresh_other_agents(self, full) -> bool:
-            """Read Codex/Muse every 5m and Antigravity at most every 10m.
+            """Read Codex/Muse/BytePlus every 5m and Antigravity at most every 10m.
 
             ``codex app-server`` takes ~1s and Antigravity spawns ``agy`` in a PTY,
             so they do not run on every refresh tick. Failures keep the last lines
@@ -963,6 +968,7 @@ def run(switcher) -> int:
                 "codex": self.settings.show_codex,
                 "muse": self.settings.show_muse,
                 "antigravity": self.settings.show_antigravity,
+                "byteplus": self.settings.show_byteplus,
             }
             return [a for a in readings if shown.get(a, True)]
 
@@ -1094,6 +1100,7 @@ def run(switcher) -> int:
                 ("codex", "Codex"),
                 ("muse", "Muse"),
                 ("antigravity", "Antigravity"),
+                ("byteplus", "BytePlus"),
             ):
                 ch = rumps.MenuItem(label, callback=self._make_toggle_agent(agent),
                                     icon=agent_icon_path(agent), dimensions=[16, 16], template=False)

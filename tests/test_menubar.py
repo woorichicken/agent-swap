@@ -664,8 +664,9 @@ def test_agent_of_line_and_usage_urls():
     assert menubar.agent_of_line("Muse · today 1 req") == "muse"
     assert menubar.agent_of_line("Codex · 5h 0%") == "codex"
     assert menubar.agent_of_line("Antigravity · Pro · Gemini 5h 6% · 7d 2%") == "antigravity"
+    assert menubar.agent_of_line("BytePlus · 5h 42% (17:07) · weekly 7%") == "byteplus"
     assert menubar.agent_of_line("Other") is None
-    assert set(menubar.AGENT_USAGE_URLS) == {"claude", "codex", "muse", "antigravity"}
+    assert set(menubar.AGENT_USAGE_URLS) == {"claude", "codex", "muse", "antigravity", "byteplus"}
     assert menubar.ANTIGRAVITY_INTERVAL >= 600
 
 
@@ -682,11 +683,14 @@ def test_settings_agent_visibility_round_trip(tmp_path: Path):
     path = tmp_path / "settings.json"
     s = menubar.MenuBarSettings.load(path)
     assert s.show_codex is True and s.show_muse is True and s.show_antigravity is True
+    assert s.show_byteplus is True
     s.show_muse = False
     s.show_antigravity = False
+    s.show_byteplus = False
     s.save(path)
     loaded = menubar.MenuBarSettings.load(path)
     assert loaded.show_codex is True and loaded.show_muse is False and loaded.show_antigravity is False
+    assert loaded.show_byteplus is False
 
 
 def test_agent_icon_downloads_once_when_no_app(tmp_path, monkeypatch):

@@ -29,7 +29,7 @@
 
 - **Switch without logging out.** Keep several Claude accounts and move between them from the Claude Code CLI or the VS Code extension.
 - **Switch before the limit.** `cswap auto` moves to another account before you hit a rate limit.
-- **Every limit in one place.** A live dashboard tracks usage for every account, and `aswap list` adds Codex, Muse, and Antigravity (5h / 7d group quota via `/usage` when `pyte` is installed).
+- **Every limit in one place.** A live dashboard tracks usage for every account, and `aswap list` adds Codex, Muse, Antigravity (5h / 7d group quota via `/usage` when `pyte` is installed), and BytePlus Coding Plan (`arkcli` 5h / weekly / monthly).
 - **Run accounts in parallel.** Session mode keeps more than one account going at the same time.
 - **A macOS menu bar.** Usage at a glance, with a click to switch.
 
@@ -44,7 +44,7 @@ cswap add
 # Log in with another account (do not /logout first), save it too
 cswap add
 
-# Every account's 5-hour / 7-day usage, plus Codex and Muse
+# Every account's 5-hour / 7-day usage, plus Codex, Muse, and BytePlus
 aswap list
 
 # Switch, or let it switch for you before the limit
@@ -73,16 +73,17 @@ An MIT fork of [claude-swap](https://github.com/realiti4/claude-swap). It keeps 
 existing Claude accounts, data, and the `cswap` command, and adds:
 
 - `aswap` / `agent-swap` commands.
-- Read-only Codex, Muse, and Antigravity usage in `aswap list` and the menu bar (Codex 5h /
-  weekly / credits; Muse today's requests, tokens, and estimated cost from local
-  session logs; Antigravity 5h / 7d quota by model group cached from `agy` `/usage`
-  with masked account and recent conversations).
+- Read-only Codex, Muse, Antigravity, and BytePlus usage in `aswap list` and the menu bar
+  (Codex 5h / weekly / credits; Muse today's requests, tokens, and estimated cost from
+  local session logs; Antigravity 5h / 7d quota by model group cached from `agy`
+  `/usage` with masked account and recent conversations; BytePlus Coding Plan 5h /
+  weekly / monthly from `arkcli usage plan`, cached 5 minutes).
 - A menu bar grouped by agent: Claude accounts, then one row per agent with a
   submenu (usage page, sign in / change account in Terminal for Codex/Muse, status). "Add
   account" covers Claude, Codex, and Muse; Settings → Agents in menu hides rows.
 
-Codex, Muse, and Antigravity keep one login each — agent-swap reads them but never
-switches their accounts.
+Codex, Muse, Antigravity, and BytePlus keep one login each — agent-swap reads them but
+never switches their accounts.
 
 ## Installation
 
@@ -167,27 +168,33 @@ cswap list
 
 The list ends with **Other agents:**, showing the signed-in Codex account's
 5-hour / weekly usage and credits, Muse's subscription allowance and today's local usage,
-and Antigravity's 5-hour / 7-day quota per model group (shown as % used to match
-Claude and Codex, with remaining % and reset times in the menu bar submenu).
+Antigravity's 5-hour / 7-day quota per model group (shown as % used to match
+Claude and Codex, with remaining % and reset times in the menu bar submenu), and
+BytePlus Coding Plan's 5-hour / weekly / monthly usage with the 5-hour reset.
 Antigravity reads `agy`'s `/usage` panel in a PTY using `pyte` (included in the
 `menubar` and `antigravity` extras, cached for 10 minutes with a 40s timeout); if
 `pyte` is not installed it falls back to masked account, login status, and recent
-conversations. A failed query displays `unavailable (reason)` rather than 0%; Muse
-and Antigravity are omitted when not installed.
-Codex and Muse queries time out after 10 seconds and clean up their child process groups.
-These queries only read local/usage state; they never switch Codex, Muse, or Antigravity accounts.
+conversations. BytePlus reads `arkcli usage plan --format json` (Ark CLI, cached
+for 5 minutes); a signed-out CLI reports `not signed in`. A failed query displays
+`unavailable (reason)` rather than 0%; Muse, Antigravity, and BytePlus are omitted
+when not installed.
+Codex, Muse, and BytePlus queries time out after 10 seconds and clean up their child
+process groups.
+These queries only read local/usage state; they never switch Codex, Muse, Antigravity,
+or BytePlus accounts.
 
 `aswap list --json` adds an `otherAgents` object keyed by `codex` and, when
-installed, `muse` and `antigravity`. Codex includes `primary` / `secondary` (`usedPercent` and
+installed, `muse`, `antigravity`, and `byteplus`. Codex includes `primary` / `secondary` (`usedPercent` and
 `resetsAt` in Unix seconds), `credits`, and `planType`; Muse includes `allowance`
 and `reason`; Antigravity includes `loggedIn`, masked `account`, `plan`,
 `conversations` (`recent7d` / `total`), `quota` (`fetchedAt`, `plan`, per-group
 `fiveHour` / `weekly` with `remainingPercent`, `usedPercent`, `resetsIn`, `resetsAt`),
-and `reason` when quota is unavailable.
+and `reason` when quota is unavailable; BytePlus includes `subscribed` and
+`primary` / `secondary` / `monthly` (`usedPercent` and `resetsAt` in Unix seconds).
 Each carries `status` (`ok` or `unavailable`); failures include a `reason`.
 Set `ASWAP_CODEX_BIN`, `ASWAP_MUSE_BIN`, `ASWAP_MUSE_HOME`, `ASWAP_AGY_BIN`,
-`ASWAP_AGY_HOME`, or `ASWAP_AGY_CACHE` to override executables, state directories,
-or the Antigravity quota cache file.
+`ASWAP_AGY_HOME`, `ASWAP_AGY_CACHE`, `ASWAP_ARKCLI_BIN`, or `ASWAP_BYTEPLUS_CACHE`
+to override executables, state directories, or the Antigravity / BytePlus cache files.
 
 Or let agent-swap auto-pick by remaining quota — `cswap switch --strategy best` (most quota left) or `--strategy next-available` (skip rate-limited accounts).
 

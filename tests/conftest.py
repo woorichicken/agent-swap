@@ -928,3 +928,10 @@ def _isolate_agy_home(tmp_path, monkeypatch):
         monkeypatch.setenv("ASWAP_AGY_HOME", str(tmp_path / "agy-isolated"))
     if "ASWAP_AGY_CACHE" not in os.environ:
         monkeypatch.setenv("ASWAP_AGY_CACHE", str(tmp_path / "agy-cache.json"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_byteplus_cache(tmp_path, monkeypatch):
+    """BytePlus 사용량 캐시는 시험마다 격리한다 — 개발자의 실제 캐시를 읽거나 쓰지 않는다."""
+    if "ASWAP_BYTEPLUS_CACHE" not in os.environ:
+        monkeypatch.setenv("ASWAP_BYTEPLUS_CACHE", str(tmp_path / "byteplus-cache.json"))

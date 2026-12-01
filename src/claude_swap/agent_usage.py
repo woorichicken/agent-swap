@@ -1,4 +1,4 @@
-"""Read-only usage queries for the locally signed-in Codex, Muse, and Antigravity agents."""
+"""Read-only usage queries for the locally signed-in Codex, Muse, Antigravity, and BytePlus agents."""
 
 from __future__ import annotations
 
@@ -20,10 +20,12 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Iterator
 
 from claude_swap import paths
+from claude_swap.cache import read_cache, write_cache
 
 QUERY_TIMEOUT_SECONDS = 10.0
 AGY_QUERY_TIMEOUT_SECONDS = 40.0
 AGY_CACHE_TTL_SECONDS = 600.0
+BYTEPLUS_CACHE_TTL_SECONDS = 300.0
 MAX_RESPONSE_BYTES = 1024 * 1024
 
 
@@ -867,6 +869,117 @@ def read_antigravity_usage(
     }
 
 
+# BytePlus Coding Plan labels in ``arkcli`` output -> the Codex-style window keys
+# the display helpers already understand (session = 5h, weekly = 7d).
+_BYTEPLUS_PERIOD_KEYS = (("session", "primary"), ("weekly", "secondary"), ("monthly", "monthly"))
+
+
+def _byteplus_cache_path() -> Path:
+    configured = os.environ.get("ASWAP_BYTEPLUS_CACHE")
+    if configured:
+        return Path(configured)
+    return paths.get_backup_root() / "cache" / "byteplus_usage.json"
+
+
+def _arkcli_output(binary: str, args: list[str], timeout: float) -> tuple[int, bytes]:
+    """Run one read-only ``arkcli`` command and return ``(returncode, stdout)``."""
+    with _agent_process([binary, *args]) as process:
+        output, _ = process.communicate(timeout=timeout)
+        returncode = process.returncode
+    if len(output) > MAX_RESPONSE_BYTES:
+        raise ValueError("response too large")
+    return returncode, output
+
+
+def _byteplus_logged_out(binary: str, timeout: float) -> bool:
+    """Whether ``arkcli auth status`` reports ``logged_in: false`` (best effort)."""
+    try:
+        returncode, output = _arkcli_output(binary, ["auth", "status", "--format", "json"], timeout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    if returncode:
+        return False
+    try:
+        status = json.loads(output)
+    except ValueError:
+        return False
+    return isinstance(status, dict) and status.get("logged_in") is False
+
+
+def _byteplus_window(period: dict) -> dict:
+    """One ``periods[]`` entry as a codex-shaped window; reset_at stays tz-aware."""
+    if not isinstance(period, dict):
+        raise ValueError("malformed period")
+    resets_at = None
+    reset_raw = period.get("reset_at")
+    if reset_raw is not None:
+        resets_at = _parse_iso_timestamp(reset_raw)
+        if resets_at is None:
+            raise ValueError("malformed reset_at")
+    return _window({"usedPercent": period.get("percent"), "resetsAt": resets_at})
+
+
+def _byteplus_reading(payload: object) -> dict:
+    """Pick the coding-plan item out of ``arkcli usage plan --format json``."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise ValueError("no items in response")
+    plan = next(
+        (item for item in payload["items"]
+         if isinstance(item, dict) and item.get("product") == "coding-plan"),
+        None,
+    )
+    if plan is None:
+        raise ValueError("no coding-plan subscription")
+    if plan.get("subscribed") is False:
+        return _unavailable("not subscribed")
+    reading: dict = {"status": "ok", "subscribed": True}
+    for label, key in _BYTEPLUS_PERIOD_KEYS:
+        period = next(
+            (entry for entry in plan.get("periods") or []
+             if isinstance(entry, dict) and entry.get("label") == label),
+            None,
+        )
+        if period is not None:
+            reading[key] = _byteplus_window(period)
+    if reading.get("primary") is None and reading.get("secondary") is None:
+        raise ValueError("no usage windows")
+    return reading
+
+
+def read_byteplus_usage(
+    *,
+    timeout: float = QUERY_TIMEOUT_SECONDS,
+    max_age: float = BYTEPLUS_CACHE_TTL_SECONDS,
+) -> dict | None:
+    """Read BytePlus Coding Plan usage via ``arkcli`` (read-only, cached ~5 min).
+
+    Returns ``None`` when ``arkcli`` is not installed so the row is omitted.
+    A missing login, a timeout, and a malformed response read as
+    ``unavailable``; only successful readings are cached, so signing in again
+    is reflected on the next poll instead of after the TTL.
+    """
+    binary = shutil.which(os.environ.get("ASWAP_ARKCLI_BIN", "arkcli"))
+    if binary is None:
+        return None
+    cached = read_cache(_byteplus_cache_path(), max_age, default=None)
+    if isinstance(cached, dict) and cached.get("status") == "ok":
+        return cached
+    try:
+        returncode, output = _arkcli_output(binary, ["usage", "plan", "--format", "json"], timeout)
+        if returncode:
+            if _byteplus_logged_out(binary, timeout):
+                return _unavailable("not signed in")
+            return _unavailable(f"exit code {returncode}")
+        reading = _byteplus_reading(json.loads(output))
+    except subprocess.TimeoutExpired:
+        return _unavailable("timed out")
+    except (OSError, ValueError) as exc:
+        return _unavailable(f"query failed: {type(exc).__name__}: {exc}")
+    if reading.get("status") == "ok":
+        write_cache(_byteplus_cache_path(), reading)
+    return reading
+
+
 def read_other_agents(
     *,
     agy_max_age: float = AGY_CACHE_TTL_SECONDS,
@@ -880,20 +993,24 @@ def read_other_agents(
             return _unavailable(f"query failed: {type(exc).__name__}")
 
     # All deadlines start together.
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         codex_query = executor.submit(safely_read, read_codex_usage)
         muse_query = executor.submit(safely_read, read_muse_usage)
         agy_query = executor.submit(
             safely_read,
             lambda: read_antigravity_usage(max_age=agy_max_age, allow_probe=allow_agy_probe),
         )
+        byteplus_query = executor.submit(safely_read, read_byteplus_usage)
         agents = {"codex": codex_query.result()}
         muse = muse_query.result()
         antigravity = agy_query.result()
+        byteplus = byteplus_query.result()
     if muse is not None:
         agents["muse"] = muse
     if antigravity is not None:
         agents["antigravity"] = antigravity
+    if byteplus is not None:
+        agents["byteplus"] = byteplus
     return agents
 
 
@@ -914,7 +1031,9 @@ def _credits_text(balance: object) -> str:
         return _single_line(balance)
 
 
-AGENT_LABELS = {"codex": "Codex", "muse": "Muse", "antigravity": "Antigravity"}
+AGENT_LABELS = {
+    "codex": "Codex", "muse": "Muse", "antigravity": "Antigravity", "byteplus": "BytePlus",
+}
 
 
 def _agy_window_used_pct(window: dict | None) -> float | None:
@@ -977,6 +1096,26 @@ def agent_menu_rows(
         if reading.get("planType"):
             details.append(f"Plan {_single_line(reading['planType'])}")
         return f"5h {percent('primary')} · weekly {percent('secondary')}", details
+    if name == "byteplus":
+        current_now = time.time() if now is None else now
+        headline_parts: list[str] = []
+        details: list[str] = []
+        for key, label in (("primary", "5h"), ("secondary", "weekly"), ("monthly", "monthly")):
+            window = reading.get(key)
+            used = _agy_window_used_pct(window)
+            if used is None:
+                continue
+            segment = f"{label} {used:.0f}%"
+            if key == "primary" and _number(window.get("resetsAt")):
+                clock = _format_reset_clock(float(window["resetsAt"]), current_now, tz=tz)
+                if clock:
+                    segment += f" ({clock})"
+            headline_parts.append(segment)
+            if isinstance(window, dict):
+                details.append(_agy_window_detail(label, window, current_now, tz=tz))
+        if not headline_parts:
+            return "no usage windows", []
+        return " · ".join(headline_parts), details
     if name == "antigravity":
         current_now = time.time() if now is None else now
         convs = reading.get("conversations") or {}
@@ -1070,5 +1209,7 @@ def format_other_agents(agents: dict) -> list[str]:
                 details = []
             else:
                 details = [d for d in details if not d.startswith("Conversations ")]
+        elif name == "byteplus":
+            details = []  # the headline already carries each window and the 5h reset
         lines.append(" · ".join([AGENT_LABELS.get(name, name), headline, *details]))
     return lines

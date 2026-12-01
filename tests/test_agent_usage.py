@@ -8,6 +8,7 @@ import sys
 import threading
 import textwrap
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,7 +38,7 @@ LIMITS = {
 
 @pytest.fixture(autouse=True)
 def missing_agents(monkeypatch, tmp_path):
-    for name in ("CODEX", "MUSE", "AGY"):
+    for name in ("CODEX", "MUSE", "AGY", "ARKCLI"):
         monkeypatch.setenv(f"ASWAP_{name}_BIN", str(tmp_path / f"missing-{name}"))
 
 
@@ -702,3 +703,127 @@ def test_list_and_json_include_antigravity(executable, tmp_path, monkeypatch, te
     assert agy["plan"] == "Google AI Pro"
     assert agy["quota"]["groups"][0]["fiveHour"]["usedPercent"] == 5.88
     assert "alice" not in json.dumps(payload)
+
+
+# ---- BytePlus Coding Plan (arkcli usage plan) --------------------------------
+
+_BYTEPLUS_SAMPLE = {
+    "viewer": {"user_name": "example-user", "profile": "coding-plan_ap-southeast-1_personal"},
+    "items": [
+        {
+            "product": "coding-plan",
+            "edition": "personal",
+            "subscribed": True,
+            "periods": [
+                {"label": "session", "percent": 42.43216567164179,
+                 "reset_at": "2026-12-01T17:07:28+08:00"},
+                {"label": "weekly", "percent": 7.107387749999999,
+                 "reset_at": "2026-12-07T00:00:00+08:00"},
+                {"label": "monthly", "percent": 3.5536938749999996,
+                 "reset_at": "2027-01-01T23:59:59+08:00"},
+            ],
+            "updated_at": 1796102306,
+        },
+        {"product": "platform", "subscribed": False},
+    ],
+}
+
+
+def _arkcli_script(body: str) -> str:
+    return textwrap.dedent(body)
+
+
+def test_byteplus_reads_three_periods_with_tz_aware_resets(executable):
+    executable("arkcli", _arkcli_script(f"""
+        import json
+        print(json.dumps({_BYTEPLUS_SAMPLE!r}), flush=True)
+    """))
+    reading = agent_usage.read_byteplus_usage()
+    assert reading["status"] == "ok"
+    assert reading["subscribed"] is True
+    assert reading["primary"]["usedPercent"] == 42.43216567164179
+    assert reading["primary"]["resetsAt"] == datetime.fromisoformat("2026-12-01T17:07:28+08:00").timestamp()
+    assert reading["secondary"]["usedPercent"] == 7.107387749999999
+    assert reading["monthly"]["resetsAt"] == datetime.fromisoformat("2027-01-01T23:59:59+08:00").timestamp()
+
+
+def test_byteplus_line_uses_existing_style(executable):
+    executable("arkcli", _arkcli_script(f"""
+        import json
+        print(json.dumps({_BYTEPLUS_SAMPLE!r}), flush=True)
+    """))
+    reading = agent_usage.read_byteplus_usage()
+    now = datetime.fromisoformat("2026-12-01T15:00:00+09:00").timestamp()
+    kst = timezone(timedelta(hours=9))
+    headline, details = agent_usage.agent_menu_rows("byteplus", reading, now=now, tz=kst)
+    assert headline == "5h 42% (18:07) · weekly 7% · monthly 4%"
+    assert details[0].startswith("5h 42% (resets ")
+    lines = agent_usage.format_other_agents({"byteplus": reading})
+    assert len(lines) == 1
+    assert lines[0].startswith("BytePlus · 5h 42%")
+    assert "weekly 7% · monthly 4%" in lines[0]
+
+
+def test_missing_arkcli_is_omitted():
+    assert agent_usage.read_byteplus_usage() is None
+    assert "byteplus" not in read_other_agents()
+
+
+def test_byteplus_not_signed_in(executable):
+    executable("arkcli", _arkcli_script("""
+        import json, sys
+        if sys.argv[1] == "auth":
+            print(json.dumps({"logged_in": False}), flush=True)
+            sys.exit(0)
+        sys.exit(1)
+    """))
+    assert agent_usage.read_byteplus_usage() == {
+        "status": "unavailable", "reason": "not signed in",
+    }
+
+
+def test_byteplus_timeout(executable):
+    executable("arkcli", "import time\ntime.sleep(60)\n")
+    assert agent_usage.read_byteplus_usage(timeout=0.2) == {
+        "status": "unavailable", "reason": "timed out",
+    }
+
+
+def test_byteplus_broken_json(executable):
+    executable("arkcli", "print('not json', flush=True)\n")
+    reading = agent_usage.read_byteplus_usage()
+    assert reading["status"] == "unavailable"
+    assert "JSONDecodeError" in reading["reason"]
+
+
+def test_byteplus_uses_cache_and_skips_repeated_arkcli_calls(executable, tmp_path):
+    counter = tmp_path / "arkcli-calls"
+    executable("arkcli", _arkcli_script(f"""
+        import json
+        from pathlib import Path
+        path = Path({str(counter)!r})
+        path.write_text(str(int(path.read_text() or 0) + 1) if path.exists() else "1")
+        print(json.dumps({_BYTEPLUS_SAMPLE!r}), flush=True)
+    """))
+    first = agent_usage.read_byteplus_usage()
+    second = agent_usage.read_byteplus_usage()
+    assert first == second
+    assert counter.read_text() == "1"
+
+    # Age the cache past the TTL: the next read must call arkcli again.
+    cache_path = agent_usage._byteplus_cache_path()
+    stored = json.loads(cache_path.read_text(encoding="utf-8"))
+    stored["timestamp"] -= 1000
+    cache_path.write_text(json.dumps(stored), encoding="utf-8")
+    agent_usage.read_byteplus_usage()
+    assert counter.read_text() == "2"
+
+
+def test_read_other_agents_includes_byteplus(executable):
+    executable("arkcli", _arkcli_script(f"""
+        import json
+        print(json.dumps({_BYTEPLUS_SAMPLE!r}), flush=True)
+    """))
+    agents = read_other_agents()
+    assert agents["byteplus"]["status"] == "ok"
+    assert agents["byteplus"]["primary"]["usedPercent"] == 42.43216567164179
