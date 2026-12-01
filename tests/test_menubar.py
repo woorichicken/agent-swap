@@ -707,3 +707,6 @@ def test_agent_icon_downloads_once_when_no_app(tmp_path, monkeypatch):
     assert out and out.endswith("muse.png") and fetched == ["https://dev.meta.ai/favicon.ico"]
     assert menubar.agent_icon_path("muse", tmp_path / "icons") == out and len(fetched) == 1
     assert not (tmp_path / "icons" / "muse.ico").exists()
+    # BytePlus has no desktop app either; its site root favicon is an empty 204, so it uses the CDN PNG
+    assert menubar.agent_icon_path("byteplus", tmp_path / "icons").endswith("byteplus.png")
+    assert fetched[-1].startswith("https://sf-bpcms.bytepluscdn.com/") and fetched[-1].endswith("favicon.png")

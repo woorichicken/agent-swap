@@ -54,8 +54,12 @@ AGENT_ICON_APPS = {
 }
 # Clicking an agent line opens where that agent's usage/billing is shown.
 # Agents without a desktop app here: the maker's site icon, fetched once into the cache
-# (dev.meta.ai allows it in robots.txt — checked 2026-11-04).
-AGENT_ICON_URLS = {"muse": "https://dev.meta.ai/favicon.ico"}
+# (dev.meta.ai allows it in robots.txt — checked 2026-11-04; byteplus.com/favicon.ico is an
+# empty 204, so BytePlus uses the favicon its homepage links from its CDN — checked 2026-12-01).
+AGENT_ICON_URLS = {
+    "muse": "https://dev.meta.ai/favicon.ico",
+    "byteplus": "https://sf-bpcms.bytepluscdn.com/obj/byteplus-public-aiso/portal/assets/favicon.png",
+}
 AGENT_USAGE_URLS = {
     "claude": "https://claude.ai/settings/usage",
     "codex": "https://chatgpt.com/codex/settings/usage",
