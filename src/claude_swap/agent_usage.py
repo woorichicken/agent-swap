@@ -906,6 +906,27 @@ def _byteplus_logged_out(binary: str, timeout: float) -> bool:
     return isinstance(status, dict) and status.get("logged_in") is False
 
 
+BYTEPLUS_LOGIN_HINT = "arkcli auth login"
+BYTEPLUS_SIGN_IN_EXPIRED = f"sign-in expired — run {BYTEPLUS_LOGIN_HINT}"
+
+
+def _byteplus_needs_login(output: bytes) -> bool:
+    """Whether a failed ``arkcli`` call says its SSO session must be renewed.
+
+    arkcli 1.0.73 exits 1 with ``{"ok": false, "error": {"message": "... STS
+    refresh failed ... please run `arkcli auth login` ..."}}`` once the SSO
+    refresh token is invalid, and ``auth status`` fails the same way instead
+    of reporting ``logged_in: false``.
+    """
+    try:
+        payload = json.loads(output)
+    except ValueError:
+        return False
+    error = payload.get("error") if isinstance(payload, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return isinstance(message, str) and BYTEPLUS_LOGIN_HINT in message
+
+
 def _byteplus_window(period: dict) -> dict:
     """One ``periods[]`` entry as a codex-shaped window; reset_at stays tz-aware."""
     if not isinstance(period, dict):
@@ -967,6 +988,8 @@ def read_byteplus_usage(
     try:
         returncode, output = _arkcli_output(binary, ["usage", "plan", "--format", "json"], timeout)
         if returncode:
+            if _byteplus_needs_login(output):
+                return _unavailable(BYTEPLUS_SIGN_IN_EXPIRED)
             if _byteplus_logged_out(binary, timeout):
                 return _unavailable("not signed in")
             return _unavailable(f"exit code {returncode}")

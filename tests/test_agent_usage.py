@@ -782,6 +782,38 @@ def test_byteplus_not_signed_in(executable):
     }
 
 
+def test_byteplus_expired_sso_says_sign_in_expired(executable):
+    executable("arkcli", _arkcli_script("""
+        import json, sys
+        print(json.dumps({"ok": False, "error": {"type": "error", "message": (
+            "auto-discover subscriptions: trade.list_subscribe: ark: "
+            "ListSubscribeTrade requires BytePlus Ark SSO STS, please run "
+            "`arkcli auth login`: identity byteplus-1 STS refresh failed: "
+            "Token exchange failed: invalid_request - The request parameter "
+            "refresh_token is invalid. "
+        )}}), flush=True)
+        sys.exit(1)
+    """))
+    assert agent_usage.read_byteplus_usage() == {
+        "status": "unavailable", "reason": "sign-in expired — run arkcli auth login",
+    }
+    lines = agent_usage.format_other_agents(
+        {"byteplus": agent_usage.read_byteplus_usage()}
+    )
+    assert lines == ["BytePlus · unavailable (sign-in expired — run arkcli auth login)"]
+
+
+def test_byteplus_other_failure_keeps_exit_code(executable):
+    executable("arkcli", _arkcli_script("""
+        import json, sys
+        print(json.dumps({"ok": False, "error": {"message": "server busy"}}), flush=True)
+        sys.exit(1)
+    """))
+    assert agent_usage.read_byteplus_usage() == {
+        "status": "unavailable", "reason": "exit code 1",
+    }
+
+
 def test_byteplus_timeout(executable):
     executable("arkcli", "import time\ntime.sleep(60)\n")
     assert agent_usage.read_byteplus_usage(timeout=0.2) == {
