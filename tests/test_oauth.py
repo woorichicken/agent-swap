@@ -1353,8 +1353,15 @@ class TestHeaderReadingDecisions:
         usage = {"five_hour": {"pct": 5.0}, "source": self.H}
         assert oauth.relevant_windows(usage) == []
         assert oauth.account_headroom(usage) is None
-        only_7d = {"seven_day": {"pct": 5.0}, "source": self.H}
-        assert oauth.account_headroom(only_7d) is None
+
+    def test_weekly_only_reading_decides(self):
+        # Plans without a 5-hour window send no 5h header at all; the weekly
+        # window alone is a complete reading, not an unknown one.
+        only_7d = {"seven_day": {"pct": 51.0}, "source": self.H}
+        assert oauth.relevant_windows(only_7d) == [("7d", 51.0, None)]
+        assert oauth.account_headroom(only_7d) == 49.0
+        # A per-model line still needs its own bucket.
+        assert oauth.account_headroom(only_7d, ("Fable",)) is None
 
     def test_endpoint_reading_is_unchanged(self):
         # The endpoint's own partial answers keep today's meaning.

@@ -748,11 +748,20 @@ REJECTED_LABEL = "rejected"
 def _header_reading_complete(usage: dict, models: Sequence[str]) -> bool:
     """Whether a header-probe reading carries every window a decision needs.
 
-    The 5h and 7d windows always, plus each configured per-model window; the
-    headers only carry Fable's, so ``all`` (every per-model window the
-    account has) can never be shown complete.
+    The 7d window always, plus each configured per-model window; the headers
+    only carry Fable's, so ``all`` (every per-model window the account has)
+    can never be shown complete.
+
+    The 5h window is used when the headers carry it but is not required:
+    accounts on plans without a 5-hour window never get a
+    ``…-unified-5h-utilization`` header, and demanding it left every such
+    setup-token account permanently unknown — never a switch target, and
+    failed over away from every ``unhealthy_ticks`` polls while it was
+    active (measured 2026-12-05: 7d read fine at 42-51%, yet the engine left
+    it every ~100 minutes). The weekly window stays required, so a lone 5h
+    window at 5% still cannot pass for 95% headroom.
     """
-    if not all(isinstance(usage.get(k), dict) for k in ("five_hour", "seven_day")):
+    if not isinstance(usage.get("seven_day"), dict):
         return False
     if not models:
         return True
@@ -785,7 +794,8 @@ def relevant_windows(
     A header-probe reading (``source: headers``) missing any window the
     decision needs (:func:`_header_reading_complete`) yields none of its
     windows, so it reads as unknown — still shown, never ranked: one 5h
-    window at 5% must not pass for 95% headroom. A refused probe
+    window at 5% must not pass for 95% headroom. A reading with 7d but no 5h
+    is complete (plans without a 5-hour window send no 5h header). A refused probe
     (``rejected``) adds a 100% ``"rejected"`` window resetting when the
     refusal ends, so the account reads as at its limit until then.
     """

@@ -2519,14 +2519,23 @@ class AutoSwitchEngine:
             state["leftTrigger"] = trigger
             atomic_write_json(self.state_path, state)
 
-        self._emit(
-            SwitchEvent(
-                trigger=trigger,
-                from_ref=result.get("from"),
-                to_ref=result.get("to"),
-                warnings=result.get("warnings", []),
-            )
+        event = SwitchEvent(
+            trigger=trigger,
+            from_ref=result.get("from"),
+            to_ref=result.get("to"),
+            warnings=result.get("warnings", []),
         )
+        # The switcher logs "Switched from account X to Y" for every switch,
+        # manual or automatic alike; without this line the log cannot tell
+        # an engine move (and WHY it moved) from a menu click. Diagnosing
+        # 2026-12-05's flapping needed the macOS notification DB for that.
+        left_headroom = left[0]
+        _logger.info(
+            "Auto-switch: %s; left headroom %s",
+            event.human(),
+            "unknown" if left_headroom is None else f"{left_headroom:.0f}%",
+        )
+        self._emit(event)
         return TickOutcome.SWITCHED
 
     # -- helpers --------------------------------------------------------------

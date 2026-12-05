@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 from dataclasses import replace
@@ -7358,6 +7359,41 @@ class TestHeaderProbeReadings:
         })
         assert outcome is TickOutcome.SWITCHED
         assert harness.active_number() == 2
+
+    def test_weekly_only_reading_is_a_target(self, harness, caplog):
+        # A plan without a 5h window sends only the 7d header; that is a
+        # measured account, so it wins on headroom like any other.
+        with caplog.at_level(logging.INFO, logger="claude-swap"):
+            outcome = harness.tick_with_usage({
+                "1": _usage(95),
+                "2": _header_usage(seven_day={"pct": 5.0}),
+                "3": _usage(40),
+            })
+        assert outcome is TickOutcome.SWITCHED
+        assert harness.active_number() == 2
+        # The log names an engine move and its trigger, so it can be told
+        # apart from a manual switch afterwards.
+        assert any(
+            "Auto-switch: Switched Account-1 -> Account-2" in r.getMessage()
+            and "(proactive)" in r.getMessage()
+            and "left headroom 5%" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_weekly_only_active_below_line_stays_put(self, harness):
+        # The 2026-12-05 flap: a 7d-only active at 50% read as unknown, so
+        # the engine counted it unhealthy and failed over. It must stay.
+        harness.make_live("b@example.com", 2)
+        for _ in range(5):
+            outcome = harness.tick_with_usage({
+                "1": _usage(2),
+                "2": _header_usage(seven_day={"pct": 50.0}),
+                "3": _usage(40),
+            })
+            assert outcome is TickOutcome.NO_ACTION
+        assert harness.switcher.current_account_number() == "2"
+        assert "switch" not in harness.kinds()
+        assert harness.engine._unhealthy_ticks == 0
 
     def test_rejected_probe_is_not_a_target(self, harness):
         outcome = harness.tick_with_usage({
