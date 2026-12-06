@@ -333,7 +333,7 @@ def test_agent_menu_rows_split_headline_and_details():
              "secondary": {"usedPercent": 35, "resetsAt": None},
              "credits": {"balance": "60217.6", "hasCredits": True}, "planType": "plus"}
     assert agent_usage.agent_menu_rows("codex", codex) == (
-        "5h 1% · weekly 35%", ["Credits 60,218", "Plan plus"])
+        "5h 1% · weekly 35%", ["5h 1%", "weekly 35%", "Credits 60,218", "Plan plus"])
     muse = {"status": "ok", "allowance": None, "reason": "no_allowance",
             "today": {"requests": 3, "input": 2_000_000, "cached": 1_500_000,
                       "output": 4_000, "cost": 0.123, "priced": True}}
@@ -729,6 +729,25 @@ _BYTEPLUS_SAMPLE = {
 }
 
 
+def test_codex_rows_show_time_until_each_reset():
+    now = datetime.fromisoformat("2026-12-06T14:00:00+09:00").timestamp()
+    kst = timezone(timedelta(hours=9))
+    codex = {"status": "ok",
+             "primary": {"usedPercent": 96, "resetsAt": now + 78 * 60},
+             "secondary": {"usedPercent": 94, "resetsAt": now + 5 * 86400 + 17 * 3600},
+             "credits": {"balance": "0", "hasCredits": False}, "planType": "plus"}
+    headline, details = agent_usage.agent_menu_rows("codex", codex, now=now, tz=kst)
+    assert headline == "5h 96% (1h 18m) · weekly 94% (5d 17h)"
+    assert details[:2] == ["5h 96% (resets 1h 18m, 15:18)", "weekly 94% (resets 5d 17h, Dec 12 07:00)"]
+
+
+def test_codex_row_without_reset_time_has_no_countdown():
+    codex = {"status": "ok", "primary": {"usedPercent": 5, "resetsAt": None}, "secondary": None,
+             "credits": {"balance": None, "hasCredits": None}}
+    headline, _ = agent_usage.agent_menu_rows("codex", codex)
+    assert headline == "5h 5% · weekly n/a"
+
+
 def _arkcli_script(body: str) -> str:
     return textwrap.dedent(body)
 
@@ -756,12 +775,12 @@ def test_byteplus_line_uses_existing_style(executable):
     now = datetime.fromisoformat("2026-12-01T15:00:00+09:00").timestamp()
     kst = timezone(timedelta(hours=9))
     headline, details = agent_usage.agent_menu_rows("byteplus", reading, now=now, tz=kst)
-    assert headline == "5h 42% (18:07) · weekly 7% · monthly 4%"
+    assert headline == "5h 42% (3h 7m) · weekly 7% (5d 10h) · monthly 4% (31d 9h)"
     assert details[0].startswith("5h 42% (resets ")
     lines = agent_usage.format_other_agents({"byteplus": reading})
     assert len(lines) == 1
     assert lines[0].startswith("BytePlus · 5h 42%")
-    assert "weekly 7% · monthly 4%" in lines[0]
+    assert "· weekly 7% (" in lines[0] and "· monthly 4% (" in lines[0]
 
 
 def test_missing_arkcli_is_omitted():

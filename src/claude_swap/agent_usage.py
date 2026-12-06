@@ -1096,6 +1096,15 @@ def _agy_window_detail(label: str, window: dict, now: float, tz=None) -> str:
     return f"{label} {used_text}"
 
 
+def _headline_window(segment: str, window: dict, now: float) -> str:
+    """``segment`` plus the time left until ``window`` resets, as Claude rows show it."""
+    resets_at = window.get("resetsAt")
+    if not _number(resets_at):
+        return segment
+    countdown = _format_reset_countdown(int(float(resets_at) - now))
+    return f"{segment} ({countdown})" if countdown else segment
+
+
 def agent_menu_rows(
     name: str,
     reading: dict,
@@ -1107,18 +1116,25 @@ def agent_menu_rows(
     if reading["status"] != "ok":
         return f"unavailable ({_single_line(reading['reason'])})", []
     if name == "codex":
-        def percent(key: str) -> str:
+        current_now = time.time() if now is None else now
+        headline_parts = []
+        window_details = []
+        for key, label in (("primary", "5h"), ("secondary", "weekly")):
             window = reading[key]
-            return f"{window['usedPercent']:g}%" if window is not None else "n/a"
+            if window is None:
+                headline_parts.append(f"{label} n/a")
+                continue
+            headline_parts.append(_headline_window(f"{label} {window['usedPercent']:g}%", window, current_now))
+            window_details.append(_agy_window_detail(label, window, current_now, tz=tz))
 
         credits = reading["credits"]
         balance = credits["balance"]
         if balance is None:
             balance = "none" if credits["hasCredits"] is False else "n/a"
-        details = [f"Credits {_credits_text(balance)}"]
+        details = [*window_details, f"Credits {_credits_text(balance)}"]
         if reading.get("planType"):
             details.append(f"Plan {_single_line(reading['planType'])}")
-        return f"5h {percent('primary')} · weekly {percent('secondary')}", details
+        return " · ".join(headline_parts), details
     if name == "byteplus":
         current_now = time.time() if now is None else now
         headline_parts: list[str] = []
@@ -1128,12 +1144,7 @@ def agent_menu_rows(
             used = _agy_window_used_pct(window)
             if used is None:
                 continue
-            segment = f"{label} {used:.0f}%"
-            if key == "primary" and _number(window.get("resetsAt")):
-                clock = _format_reset_clock(float(window["resetsAt"]), current_now, tz=tz)
-                if clock:
-                    segment += f" ({clock})"
-            headline_parts.append(segment)
+            headline_parts.append(_headline_window(f"{label} {used:.0f}%", window, current_now))
             if isinstance(window, dict):
                 details.append(_agy_window_detail(label, window, current_now, tz=tz))
         if not headline_parts:
@@ -1233,6 +1244,6 @@ def format_other_agents(agents: dict) -> list[str]:
             else:
                 details = [d for d in details if not d.startswith("Conversations ")]
         elif name == "byteplus":
-            details = []  # the headline already carries each window and the 5h reset
+            details = []  # the headline already carries each window and its reset
         lines.append(" · ".join([AGENT_LABELS.get(name, name), headline, *details]))
     return lines
