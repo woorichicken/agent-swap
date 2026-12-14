@@ -274,7 +274,7 @@ def test_switch_reports_a_held_lock_instead_of_hanging(codex_home, tmp_path, mon
     assert _live(codex_home) == _auth(*PERSONAL, "r1")
 
 
-def test_menubar_rows_check_the_live_login_and_mask_emails(codex_home, tmp_path):
+def test_menubar_rows_check_the_live_login(codex_home, tmp_path):
     from claude_swap.menubar import codex_account_rows
 
     _two_saved(codex_home, tmp_path)
@@ -282,8 +282,8 @@ def test_menubar_rows_check_the_live_login_and_mask_emails(codex_home, tmp_path)
     rows = codex_account_rows()
 
     assert rows == [
-        ("1  me***@gmail.com (plus)", True, "1"),
-        ("2  me***@company.dev (plus)", False, "2"),
+        ("1  me@gmail.com  (plus)", True, "1"),
+        ("2  me@company.dev  (plus)", False, "2"),
     ]
 
 

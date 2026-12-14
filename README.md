@@ -110,8 +110,8 @@ aswap codex remove 2                       # forget a saved login (not the live 
 - Codex sessions already running keep the old login and may ask you to sign in again;
   reopen them. `switch` asks before switching while Codex runs (`--yes` skips the prompt).
 - Do not run `codex logout` before switching: it may revoke the saved login's token.
-- The menu bar's Codex submenu lists saved logins with a check on the live one; click
-  another to switch. Usage in `aswap list` and the menu bar is read for the live Codex
+- The menu bar lists saved Codex logins under the Codex row, like Claude accounts, with a
+  check on the live one; click another to switch. Add account ▸ Codex saves the live login. Usage in `aswap list` and the menu bar is read for the live Codex
   login only. The menu
   bar's "sign in / change account" runs a plain `codex login`, which replaces the live
   login — run `aswap codex add` first to keep it.

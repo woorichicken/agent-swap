@@ -125,7 +125,7 @@ AGENT_STATUS_COMMANDS = {
 
 
 def codex_account_rows() -> list[tuple[str, bool, str]]:
-    """Saved Codex logins as ``(label, is_live, switch_target)``, emails masked."""
+    """Saved Codex logins as ``(label, is_live, switch_target)``, shown like Claude's rows."""
     from claude_swap import codex_accounts
     try:
         codex_accounts.capture_live()
@@ -137,7 +137,7 @@ def codex_account_rows() -> list[tuple[str, bool, str]]:
     for slot in slots:
         is_live = live is not None and live.key == slot.identity.key
         plan = slot.identity.plan or "unknown plan"
-        label = f"{slot.number}  {codex_accounts.mask_email(slot.identity.email)} ({plan})"
+        label = f"{slot.number}  {slot.identity.email}  ({plan})"
         rows.append((label, is_live, str(slot.number)))
     return rows
 
@@ -971,6 +971,8 @@ def run(switcher) -> int:
             # Other agents are read only (never switched); each row opens a submenu.
             for agent in self._shown_agents():
                 items.append(self._agent_menu(rumps, agent, self._other_agents[agent]))
+                if agent == "codex":
+                    items.extend(self._codex_account_items(rumps))
 
             self.menu = [
                 *items,
@@ -1009,8 +1011,6 @@ def run(switcher) -> int:
                 menu.add(None)
             if url:
                 menu.add(rumps.MenuItem("Open usage page", callback=open_usage))
-            if agent == "codex":
-                self._add_codex_accounts(rumps, menu)
             if agent in AGENT_LOGIN_COMMANDS:
                 menu.add(rumps.MenuItem(
                     "Sign in / change account (Terminal)…",
@@ -1023,17 +1023,19 @@ def run(switcher) -> int:
                                     callback=self._make_toggle_agent(agent)))
             return menu
 
-        def _add_codex_accounts(self, rumps, menu):
+        def _codex_account_items(self, rumps):
             rows = codex_account_rows()
+            items = []
             for label, is_live, target in rows:
                 item = rumps.MenuItem(
-                    label, callback=None if is_live else self._make_codex_switch(target))
+                    "    " + label,
+                    callback=(lambda _s: None) if is_live else self._make_codex_switch(target))
                 item.state = 1 if is_live else 0
-                menu.add(item)
-            if not any(is_live for _label, is_live, _target in rows):
-                menu.add(rumps.MenuItem("Save current Codex login",
-                                        callback=self.on_codex_add))
-            menu.add(None)
+                items.append(item)
+            if rows and not any(is_live for _label, is_live, _target in rows):
+                items.append(rumps.MenuItem("    Save current Codex login",
+                                            callback=self.on_codex_add))
+            return items
 
         def _make_codex_switch(self, target):
             def handler(_sender):
@@ -1086,6 +1088,9 @@ def run(switcher) -> int:
             if hasattr(self.switcher, "add_account_from_token"):
                 menu.add(rumps.MenuItem("Claude — from setup-token…", callback=self.on_add_token,
                                         **claude_icon))
+            menu.add(rumps.MenuItem("Codex — save current login", callback=self.on_codex_add,
+                                    icon=agent_icon_path("codex"), dimensions=[16, 16],
+                                    template=False))
             menu.add(None)
             for agent, command in AGENT_LOGIN_COMMANDS.items():
                 label = {"codex": "Codex", "muse": "Muse"}[agent]
