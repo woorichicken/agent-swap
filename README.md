@@ -82,8 +82,36 @@ existing Claude accounts, data, and the `cswap` command, and adds:
   submenu (usage page, sign in / change account in Terminal for Codex/Muse, status). "Add
   account" covers Claude, Codex, and Muse; Settings → Agents in menu hides rows.
 
-Codex, Muse, Antigravity, and BytePlus keep one login each — agent-swap reads them but
-never switches their accounts.
+Codex logins can be saved and switched with `aswap codex` (below). Muse, Antigravity,
+and BytePlus keep one login each — agent-swap reads them but never switches their accounts.
+
+### Codex accounts
+
+Codex keeps one ChatGPT login in `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`).
+`aswap codex` saves logins and swaps that file, the same way Claude accounts are switched:
+
+```bash
+aswap codex add                            # save the current Codex login
+# Sign in another account in a throwaway home, so the live login is never touched:
+CODEX_HOME=~/.codex-login-new codex login
+aswap codex add --from ~/.codex-login-new/auth.json
+rm -r ~/.codex-login-new
+aswap codex list                           # * marks the live login (emails masked)
+aswap codex switch 2                       # or: aswap codex switch user@example.com
+aswap codex remove 2                       # forget a saved login (not the live one)
+```
+
+- A switch first copies the live `auth.json` into its account's slot — Codex refreshes
+  tokens in place, so the newest copy is kept — then installs the target. It refuses to
+  overwrite a live login that is not saved yet.
+- Saved logins live under the agent-swap backup root in `codex/<n>.json` (mode `0600`,
+  like `auth.json` itself).
+- Codex sessions already running keep the old login and may ask you to sign in again;
+  reopen them. `switch` asks before switching while Codex runs (`--yes` skips the prompt).
+- Do not run `codex logout` before switching: it may revoke the saved login's token.
+- Usage in `aswap list` and the menu bar is read for the live Codex login only. The menu
+  bar's "sign in / change account" runs a plain `codex login`, which replaces the live
+  login — run `aswap codex add` first to keep it.
 
 ## Installation
 
@@ -181,7 +209,7 @@ when not installed.
 Codex, Muse, and BytePlus queries time out after 10 seconds and clean up their child
 process groups.
 These queries only read local/usage state; they never switch Codex, Muse, Antigravity,
-or BytePlus accounts.
+or BytePlus accounts (`aswap codex switch` is the only command that changes the Codex login).
 
 `aswap list --json` adds an `otherAgents` object keyed by `codex` and, when
 installed, `muse`, `antigravity`, and `byteplus`. Codex includes `primary` / `secondary` (`usedPercent` and

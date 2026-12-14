@@ -69,6 +69,18 @@ def get_global_config_path() -> Path:
     )
 
 
+def get_codex_home() -> Path:
+    """Return the Codex CLI home (``CODEX_HOME`` or ``~/.codex``), where ``auth.json`` lives."""
+    env = os.environ.get("CODEX_HOME")
+    if env:
+        return Path(os.path.expanduser(env))
+    return Path.home() / ".codex"
+
+
+def get_default_codex_home() -> Path:
+    return Path.home() / ".codex"
+
+
 def get_default_claude_config_home() -> Path:
     """Return the *default* profile's config home, ignoring ``CLAUDE_CONFIG_DIR``.
 

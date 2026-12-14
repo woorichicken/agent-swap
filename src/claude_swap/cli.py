@@ -6,7 +6,9 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
+from pathlib import Path
 
 from claude_swap import __version__, paths, printer
 from claude_swap.exceptions import ClaudeSwitchError
@@ -1178,6 +1180,97 @@ def _menubar_service(args) -> int:
     return 0
 
 
+def _running_codex_processes() -> list[str]:
+    try:
+        result = subprocess.run(
+            ["ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    running = []
+    for line in result.stdout.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if os.path.basename(command.strip()) == "codex":
+            running.append(pid)
+    return running
+
+
+def _codex_command(argv: list[str]) -> None:
+    """Handle `aswap codex [list|add|switch|remove]` — saved Codex logins."""
+    from claude_swap import codex_accounts
+
+    parser = argparse.ArgumentParser(
+        prog="aswap codex",
+        description="Save Codex (ChatGPT) logins and switch between them.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  aswap codex add                          # save the current Codex login
+  CODEX_HOME=/tmp/codex-new codex login    # sign in another account without touching ~/.codex
+  aswap codex add --from /tmp/codex-new/auth.json
+  aswap codex switch 2
+  aswap codex list
+        """,
+    )
+    sub = parser.add_subparsers(dest="action")
+    sub.add_parser("list", help="List saved Codex logins (the default)")
+    p_add = sub.add_parser("add", help="Save the current (or given) Codex login")
+    p_add.add_argument("--from", dest="source", type=Path, metavar="AUTH_JSON",
+                       help="Save this auth.json instead of the live one")
+    p_switch = sub.add_parser("switch", help="Make a saved login the live one")
+    p_switch.add_argument("target", metavar="NUM|EMAIL")
+    p_switch.add_argument("--yes", action="store_true",
+                          help="Switch even while Codex is running, without asking")
+    p_remove = sub.add_parser("remove", help="Forget a saved login")
+    p_remove.add_argument("target", metavar="NUM|EMAIL")
+    args = parser.parse_args(argv)
+    mask = codex_accounts.mask_email
+
+    try:
+        if args.action == "add":
+            slot, created = codex_accounts.add(args.source)
+            verb = "Saved" if created else "Updated"
+            print(f"{verb} Codex login {slot.number}: {mask(slot.identity.email)}"
+                  f" ({slot.identity.plan or 'unknown plan'})")
+            return
+        if args.action == "switch":
+            running = _running_codex_processes()
+            if running and not args.yes:
+                print(f"{len(running)} Codex process(es) are running. They keep the old "
+                      "login until reopened and may ask you to sign in again.")
+                if not sys.stdin.isatty():
+                    print("Re-run with --yes to switch anyway.", file=sys.stderr)
+                    sys.exit(1)
+                if input("Switch now? [y/N] ").strip().lower() not in ("y", "yes"):
+                    print("Cancelled.")
+                    return
+            slot = codex_accounts.switch(args.target)
+            print(f"Codex now uses login {slot.number}: {mask(slot.identity.email)}. "
+                  "Reopen Codex sessions to pick it up.")
+            return
+        if args.action == "remove":
+            slot = codex_accounts.remove(args.target)
+            print(f"Removed Codex login {slot.number}: {mask(slot.identity.email)}")
+            return
+        codex_accounts.capture_live()
+        live = codex_accounts.live_identity()
+        slots = codex_accounts.list_slots()
+        if not slots:
+            print("No saved Codex logins. Run `aswap codex add` to save the current one.")
+        for slot in slots:
+            active = live is not None and live.account_id == slot.identity.account_id
+            marker = "*" if active else " "
+            print(f"{marker} {slot.number}: {mask(slot.identity.email)}"
+                  f" ({slot.identity.plan or 'unknown plan'})")
+        if live is not None and not any(
+            slot.identity.account_id == live.account_id for slot in slots
+        ):
+            print(f"  current login {mask(live.email)} is not saved — run `aswap codex add`")
+    except codex_accounts.CodexAccountError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
 def main() -> None:
     """Main entry point for the CLI."""
     force_utf8_output()
@@ -1228,6 +1321,9 @@ def main() -> None:
     if argv and argv[0] == "move":
         _move_command(argv[1:])
         return
+    if argv and argv[0] == "codex":
+        _codex_command(argv[1:])
+        return
 
     # Bare `cswap` in an interactive terminal opens the TUI dashboard (like
     # lazygit/k9s). TTY-gated on both ends so scripts and pipes keep getting
@@ -1272,6 +1368,7 @@ Commands:
   %(prog)s swap <a> <b>               exchange two accounts' slot numbers
   %(prog)s move <a> <slot>            assign an account to a slot (swaps if taken)
   %(prog)s auto                       auto-switch when nearing rate limits
+  %(prog)s codex [list|add|switch|remove]  saved Codex logins
   %(prog)s config [set KEY VALUE]     show or change settings (settings.json)
   %(prog)s unclaimed [--purge ID]     list or drop stashed credential entries
   %(prog)s export <path>              export accounts

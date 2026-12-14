@@ -8,7 +8,7 @@ Ideas parked for later. Each item says what is true today and what would trigger
 | 2 | Show reading age on agent rows (`· 3m ago`) and mark stale values | A failed read keeps the previous lines silently | A stale number is mistaken for a live one |
 | 3 | Menu bar title source: Claude / Codex / highest % | Title shows Claude usage only | Codex becomes the main daily agent |
 | 4 | Muse: 7-day estimated cost next to today | Today's estimate only | Weekly cost review |
-| 5 | Codex multi-account save & switch (`~/.codex/auth.json` per account) | One Codex login; "Sign in" replaces it | Needs a decision: refresh-token rotation may log the saved copy out |
+| 5 | Codex accounts in the menu bar: switch submenu, and "Sign in" saves the live login first | CLI only (`aswap codex add/switch`, 2026-12-14); menu "Sign in" still runs a plain `codex login` that replaces the live login. Usage is read for the live login only — reading a saved copy would refresh it and rotate out the stored refresh token | Switching Codex accounts from the menu becomes routine |
 | 6 | Antigravity (`agy`) native non-interactive quota CLI | Currently reads `/usage` via a PTY + `pyte` (cached 10 min, 40s timeout) because `agy` v1.5.13 has no non-interactive quota subcommand | `agy` adds a lightweight `agy usage --json` (or local quota cache) so we can drop the PTY probe |
 
 Measured 2026-11-05: one Codex usage read takes ~1.0 s (app-server start), Muse local read ~0 s — refresh cost is not a concern.

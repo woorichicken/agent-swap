@@ -1,0 +1,264 @@
+"""Saved Codex CLI logins and switching between them.
+
+Codex keeps one ChatGPT login in ``$CODEX_HOME/auth.json`` and refreshes its
+tokens in place, so a saved copy goes stale from the moment it is taken. A
+switch therefore always captures the live file into its own account's slot
+first, then installs the target slot. The live account is identified from the
+file itself (``tokens.account_id``), never from a pointer of ours, so a login
+made behind our back is never filed under the wrong account.
+"""
+
+from __future__ import annotations
+
+import base64
+import fcntl
+import json
+import os
+import re
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterator
+
+from claude_swap import paths
+from claude_swap.fsutil import atomic_write_bytes
+
+AUTH_FILENAME = "auth.json"
+AUTH_LOCK_FILENAME = "auth.json.lock"
+STORE_DIRNAME = "codex"
+CHATGPT_AUTH_MODE = "chatgpt"
+SLOT_FILE_PATTERN = re.compile(r"^(\d+)\.json$")
+
+
+class CodexAccountError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class CodexIdentity:
+    account_id: str
+    email: str
+    plan: str | None
+
+
+@dataclass(frozen=True)
+class CodexSlot:
+    number: int
+    identity: CodexIdentity
+    path: Path
+
+
+def auth_path() -> Path:
+    return paths.get_codex_home() / AUTH_FILENAME
+
+
+def store_dir() -> Path:
+    return paths.get_backup_root() / STORE_DIRNAME
+
+
+def mask_email(email: str) -> str:
+    if "@" not in email:
+        return "(unknown)"
+    user, domain = email.split("@", 1)
+    return f"{user[:2]}***@{domain}"
+
+
+def _jwt_claims(token: str) -> dict:
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+    except (IndexError, ValueError):
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def identity_of(raw: bytes) -> CodexIdentity:
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise CodexAccountError("auth.json is not valid JSON") from exc
+    if not isinstance(data, dict):
+        raise CodexAccountError("auth.json is not a JSON object")
+    if data.get("auth_mode") != CHATGPT_AUTH_MODE:
+        raise CodexAccountError(
+            f"only ChatGPT logins can be saved (auth_mode={data.get('auth_mode')!r})"
+        )
+    tokens = data.get("tokens")
+    if not isinstance(tokens, dict) or not tokens.get("refresh_token"):
+        raise CodexAccountError("auth.json has no ChatGPT tokens")
+    claims = _jwt_claims(str(tokens.get("id_token", "")))
+    openai_auth = claims.get("https://api.openai.com/auth")
+    openai_auth = openai_auth if isinstance(openai_auth, dict) else {}
+    account_id = tokens.get("account_id") or openai_auth.get("chatgpt_account_id")
+    if not account_id:
+        raise CodexAccountError("auth.json has no account id")
+    return CodexIdentity(
+        account_id=str(account_id),
+        email=str(claims.get("email") or ""),
+        plan=openai_auth.get("chatgpt_plan_type"),
+    )
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _write_private(path: Path, raw: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_write_bytes(path, raw, mode=0o600)
+
+
+@contextmanager
+def _auth_lock() -> Iterator[None]:
+    lock_path = paths.get_codex_home() / AUTH_LOCK_FILENAME
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def list_slots() -> list[CodexSlot]:
+    directory = store_dir()
+    if not directory.is_dir():
+        return []
+    slots = []
+    for path in directory.iterdir():
+        match = SLOT_FILE_PATTERN.match(path.name)
+        if not match:
+            continue
+        try:
+            identity = identity_of(path.read_bytes())
+        except (OSError, CodexAccountError):
+            continue
+        slots.append(CodexSlot(int(match.group(1)), identity, path))
+    return sorted(slots, key=lambda slot: slot.number)
+
+
+def live_identity() -> CodexIdentity | None:
+    raw = _read_bytes(auth_path())
+    if raw is None:
+        return None
+    try:
+        return identity_of(raw)
+    except CodexAccountError:
+        return None
+
+
+def _slot_for(account_id: str, slots: list[CodexSlot]) -> CodexSlot | None:
+    return next((slot for slot in slots if slot.identity.account_id == account_id), None)
+
+
+def _next_number(slots: list[CodexSlot]) -> int:
+    return max((slot.number for slot in slots), default=0) + 1
+
+
+def add(source: Path | None = None) -> tuple[CodexSlot, bool]:
+    """Save a login into its account's slot. Returns ``(slot, created)``."""
+    source = source or auth_path()
+    raw = _read_bytes(source)
+    if raw is None:
+        raise CodexAccountError(f"no Codex login at {source}")
+    identity = identity_of(raw)
+    slots = list_slots()
+    existing = _slot_for(identity.account_id, slots)
+    number = existing.number if existing else _next_number(slots)
+    path = store_dir() / f"{number}.json"
+    _write_private(path, raw)
+    return CodexSlot(number, identity, path), existing is None
+
+
+def capture_live() -> CodexSlot | None:
+    """Copy the live login into its slot when that account is already saved."""
+    raw = _read_bytes(auth_path())
+    if raw is None:
+        return None
+    try:
+        identity = identity_of(raw)
+    except CodexAccountError:
+        return None
+    slot = _slot_for(identity.account_id, list_slots())
+    if slot is None:
+        return None
+    if _read_bytes(slot.path) != raw:
+        _write_private(slot.path, raw)
+    return slot
+
+
+def resolve(target: str, slots: list[CodexSlot] | None = None) -> CodexSlot:
+    slots = list_slots() if slots is None else slots
+    if target.isdigit():
+        match = next((slot for slot in slots if slot.number == int(target)), None)
+    else:
+        wanted = target.strip().lower()
+        matches = [slot for slot in slots if slot.identity.email.lower() == wanted]
+        if len(matches) > 1:
+            raise CodexAccountError(f"{target} matches several saved logins; use the number")
+        match = matches[0] if matches else None
+    if match is None:
+        raise CodexAccountError(f"no saved Codex login matches {target!r}")
+    return match
+
+
+CAPTURE_ATTEMPTS = 3
+
+
+def _capture_until_stable(live_raw: bytes) -> None:
+    """Save the live file, re-reading in case Codex refreshed it meanwhile."""
+    expected: bytes | None = live_raw
+    for _ in range(CAPTURE_ATTEMPTS):
+        slot = capture_live()
+        if slot is None:
+            raise CodexAccountError(
+                "the current login changed to an unsaved account; run `aswap codex add` first"
+            )
+        current = _read_bytes(auth_path())
+        if current == expected and _read_bytes(slot.path) == current:
+            return
+        expected = current
+    raise CodexAccountError("auth.json kept changing while saving it; try again")
+
+
+def switch(target: str) -> CodexSlot:
+    """Make ``target`` the live Codex login, keeping the current one's newest tokens."""
+    with _auth_lock():
+        slots = list_slots()
+        destination = resolve(target, slots)
+        live_raw = _read_bytes(auth_path())
+        if live_raw is not None:
+            try:
+                live = identity_of(live_raw)
+            except CodexAccountError as exc:
+                raise CodexAccountError(
+                    f"the current auth.json cannot be saved ({exc}); refusing to overwrite it"
+                ) from exc
+            if live.account_id == destination.identity.account_id:
+                capture_live()
+                return destination
+            if _slot_for(live.account_id, slots) is None:
+                raise CodexAccountError(
+                    f"the current login ({mask_email(live.email)}) is not saved; "
+                    "run `aswap codex add` first so it is not lost"
+                )
+        if live_raw is not None:
+            _capture_until_stable(live_raw)
+        target_raw = destination.path.read_bytes()
+        identity_of(target_raw)
+        _write_private(auth_path(), target_raw)
+    return destination
+
+
+def remove(target: str) -> CodexSlot:
+    slot = resolve(target)
+    live = live_identity()
+    if live is not None and live.account_id == slot.identity.account_id:
+        raise CodexAccountError("that login is the live one; switch away before removing it")
+    slot.path.unlink()
+    return slot

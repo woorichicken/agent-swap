@@ -910,3 +910,16 @@ def test_c0_a_scratch_home_still_protects_the_os_account_home_store(monkeypatch,
     assert scratch_root in roots, (
         "the scratch HOME's own root must stay protected too"
     )
+
+
+def test_real_codex_home_direct_children_are_protected():
+    """The real ``~/.codex/auth.json`` is a live login; no test may write it."""
+    real_codex = conftest._HOME_AT_FREEZE_TIME / ".codex"
+    assert (real_codex, False) in conftest._REAL_STORE_SPECS
+    probe = real_codex / conftest._GUARD_PROBE_MARKER
+    try:
+        with pytest.raises(conftest.RealStoreWriteBlocked):
+            open(probe, "w").close()
+    finally:
+        if probe.exists():
+            os.remove(probe)
