@@ -1206,7 +1206,7 @@ def _codex_command(argv: list[str]) -> None:
         epilog="""
 Examples:
   aswap codex add                          # save the current Codex login
-  CODEX_HOME=/tmp/codex-new codex login    # sign in another account without touching ~/.codex
+  mkdir -m 700 /tmp/codex-new && CODEX_HOME=/tmp/codex-new codex login
   aswap codex add --from /tmp/codex-new/auth.json
   aswap codex switch 2
   aswap codex list

@@ -124,6 +124,24 @@ AGENT_STATUS_COMMANDS = {
 }
 
 
+def codex_account_rows() -> list[tuple[str, bool, str]]:
+    """Saved Codex logins as ``(label, is_live, switch_target)``, emails masked."""
+    from claude_swap import codex_accounts
+    try:
+        codex_accounts.capture_live()
+        live = codex_accounts.live_identity()
+        slots = codex_accounts.list_slots()
+    except (OSError, codex_accounts.CodexAccountError):
+        return []
+    rows = []
+    for slot in slots:
+        is_live = live is not None and live.key == slot.identity.key
+        plan = slot.identity.plan or "unknown plan"
+        label = f"{slot.number}  {codex_accounts.mask_email(slot.identity.email)} ({plan})"
+        rows.append((label, is_live, str(slot.number)))
+    return rows
+
+
 def open_in_terminal(command: str) -> None:
     """Run a fixed agent command in a new Terminal window (login needs a browser/TTY)."""
     script = f'tell application "Terminal"\nactivate\ndo script "{command}"\nend tell'
@@ -991,6 +1009,8 @@ def run(switcher) -> int:
                 menu.add(None)
             if url:
                 menu.add(rumps.MenuItem("Open usage page", callback=open_usage))
+            if agent == "codex":
+                self._add_codex_accounts(rumps, menu)
             if agent in AGENT_LOGIN_COMMANDS:
                 menu.add(rumps.MenuItem(
                     "Sign in / change account (Terminal)…",
@@ -1002,6 +1022,46 @@ def run(switcher) -> int:
             menu.add(rumps.MenuItem(f"Hide {label} from menu",
                                     callback=self._make_toggle_agent(agent)))
             return menu
+
+        def _add_codex_accounts(self, rumps, menu):
+            rows = codex_account_rows()
+            for label, is_live, target in rows:
+                item = rumps.MenuItem(
+                    label, callback=None if is_live else self._make_codex_switch(target))
+                item.state = 1 if is_live else 0
+                menu.add(item)
+            if not any(is_live for _label, is_live, _target in rows):
+                menu.add(rumps.MenuItem("Save current Codex login",
+                                        callback=self.on_codex_add))
+            menu.add(None)
+
+        def _make_codex_switch(self, target):
+            def handler(_sender):
+                import rumps
+                from claude_swap import codex_accounts
+                try:
+                    slot = codex_accounts.switch(target)
+                except (OSError, codex_accounts.CodexAccountError) as e:
+                    rumps.notification("agent-swap", "Codex switch failed", str(e))
+                    return
+                rumps.notification(
+                    "agent-swap", "Codex account switched",
+                    f"Now {codex_accounts.mask_email(slot.identity.email)}. "
+                    "Reopen Codex sessions to use it.")
+                self.on_refresh_now(None)
+            return handler
+
+        def on_codex_add(self, _sender):
+            import rumps
+            from claude_swap import codex_accounts
+            try:
+                slot, _created = codex_accounts.add()
+            except (OSError, codex_accounts.CodexAccountError) as e:
+                rumps.notification("agent-swap", "Could not save Codex login", str(e))
+                return
+            rumps.notification("agent-swap", "Codex login saved",
+                               f"{slot.number}: {codex_accounts.mask_email(slot.identity.email)}")
+            self.on_refresh_now(None)
 
         def _switch_menu(self, rumps):
             menu = rumps.MenuItem("Switch Claude account")

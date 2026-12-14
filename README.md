@@ -93,6 +93,7 @@ Codex keeps one ChatGPT login in `~/.codex/auth.json` (or `$CODEX_HOME/auth.json
 ```bash
 aswap codex add                            # save the current Codex login
 # Sign in another account in a throwaway home, so the live login is never touched:
+mkdir -m 700 ~/.codex-login-new   # Codex refuses a CODEX_HOME that does not exist
 CODEX_HOME=~/.codex-login-new codex login
 aswap codex add --from ~/.codex-login-new/auth.json
 rm -r ~/.codex-login-new
@@ -109,7 +110,9 @@ aswap codex remove 2                       # forget a saved login (not the live 
 - Codex sessions already running keep the old login and may ask you to sign in again;
   reopen them. `switch` asks before switching while Codex runs (`--yes` skips the prompt).
 - Do not run `codex logout` before switching: it may revoke the saved login's token.
-- Usage in `aswap list` and the menu bar is read for the live Codex login only. The menu
+- The menu bar's Codex submenu lists saved logins with a check on the live one; click
+  another to switch. Usage in `aswap list` and the menu bar is read for the live Codex
+  login only. The menu
   bar's "sign in / change account" runs a plain `codex login`, which replaces the live
   login — run `aswap codex add` first to keep it.
 
