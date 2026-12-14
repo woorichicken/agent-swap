@@ -15,7 +15,7 @@ Before proposing a new mechanism for another agent (Codex, BytePlus, ...), read 
 
 ## Tests
 
-- `tests/conftest.py` guards the real stores with an audit hook. To reach the real home inside a test, use `conftest._HOME_AT_FREEZE_TIME`; `_REAL_PATH_HOME()` resolves to the isolated test home.
+- `tests/conftest.py` guards the real stores with an audit hook. To reach the real home inside a test, use `conftest._HOME_AT_FREEZE_TIME`; `_REAL_PATH_HOME()` in `tests/test_real_store_guard.py` resolves to the isolated test home.
 - Run only the tests for the changed scope, e.g. `uv run pytest tests/test_codex_accounts.py tests/test_menubar.py`.
 
 ## Installed copy
