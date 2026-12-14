@@ -4,7 +4,7 @@ Codex keeps one ChatGPT login in ``$CODEX_HOME/auth.json`` and refreshes its
 tokens in place, so a saved copy goes stale from the moment it is taken. A
 switch therefore always captures the live file into its own account's slot
 first, then installs the target slot. The live account is identified from the
-file itself (``tokens.account_id``), never from a pointer of ours, so a login
+file itself (account id + email), never from a pointer of ours, so a login
 made behind our back is never filed under the wrong account.
 """
 
@@ -15,6 +15,7 @@ import fcntl
 import json
 import os
 import re
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,8 @@ AUTH_LOCK_FILENAME = "auth.json.lock"
 STORE_DIRNAME = "codex"
 CHATGPT_AUTH_MODE = "chatgpt"
 SLOT_FILE_PATTERN = re.compile(r"^(\d+)\.json$")
+LOCK_ATTEMPTS = 50
+LOCK_RETRY_SECONDS = 0.1
 
 
 class CodexAccountError(Exception):
@@ -39,6 +42,10 @@ class CodexIdentity:
     account_id: str
     email: str
     plan: str | None
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.account_id, self.email.lower())
 
 
 @dataclass(frozen=True)
@@ -118,7 +125,14 @@ def _auth_lock() -> Iterator[None]:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        for _ in range(LOCK_ATTEMPTS):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(LOCK_RETRY_SECONDS)
+        else:
+            raise CodexAccountError(f"{lock_path} is held by another process; try again")
         yield
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
@@ -152,8 +166,8 @@ def live_identity() -> CodexIdentity | None:
         return None
 
 
-def _slot_for(account_id: str, slots: list[CodexSlot]) -> CodexSlot | None:
-    return next((slot for slot in slots if slot.identity.account_id == account_id), None)
+def _slot_for(identity: CodexIdentity, slots: list[CodexSlot]) -> CodexSlot | None:
+    return next((slot for slot in slots if slot.identity.key == identity.key), None)
 
 
 def _next_number(slots: list[CodexSlot]) -> int:
@@ -168,7 +182,7 @@ def add(source: Path | None = None) -> tuple[CodexSlot, bool]:
         raise CodexAccountError(f"no Codex login at {source}")
     identity = identity_of(raw)
     slots = list_slots()
-    existing = _slot_for(identity.account_id, slots)
+    existing = _slot_for(identity, slots)
     number = existing.number if existing else _next_number(slots)
     path = store_dir() / f"{number}.json"
     _write_private(path, raw)
@@ -184,7 +198,7 @@ def capture_live() -> CodexSlot | None:
         identity = identity_of(raw)
     except CodexAccountError:
         return None
-    slot = _slot_for(identity.account_id, list_slots())
+    slot = _slot_for(identity, list_slots())
     if slot is None:
         return None
     if _read_bytes(slot.path) != raw:
@@ -239,10 +253,10 @@ def switch(target: str) -> CodexSlot:
                 raise CodexAccountError(
                     f"the current auth.json cannot be saved ({exc}); refusing to overwrite it"
                 ) from exc
-            if live.account_id == destination.identity.account_id:
+            if live.key == destination.identity.key:
                 capture_live()
                 return destination
-            if _slot_for(live.account_id, slots) is None:
+            if _slot_for(live, slots) is None:
                 raise CodexAccountError(
                     f"the current login ({mask_email(live.email)}) is not saved; "
                     "run `aswap codex add` first so it is not lost"
@@ -258,7 +272,7 @@ def switch(target: str) -> CodexSlot:
 def remove(target: str) -> CodexSlot:
     slot = resolve(target)
     live = live_identity()
-    if live is not None and live.account_id == slot.identity.account_id:
+    if live is not None and live.key == slot.identity.key:
         raise CodexAccountError("that login is the live one; switch away before removing it")
     slot.path.unlink()
     return slot

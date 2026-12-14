@@ -1236,8 +1236,8 @@ Examples:
         if args.action == "switch":
             running = _running_codex_processes()
             if running and not args.yes:
-                print(f"{len(running)} Codex process(es) are running. They keep the old "
-                      "login until reopened and may ask you to sign in again.")
+                print(f"{len(running)} Codex process(es) are running. Reopen them after "
+                      "the switch; they may ask you to sign in again.")
                 if not sys.stdin.isatty():
                     print("Re-run with --yes to switch anyway.", file=sys.stderr)
                     sys.exit(1)
@@ -1258,12 +1258,12 @@ Examples:
         if not slots:
             print("No saved Codex logins. Run `aswap codex add` to save the current one.")
         for slot in slots:
-            active = live is not None and live.account_id == slot.identity.account_id
+            active = live is not None and live.key == slot.identity.key
             marker = "*" if active else " "
             print(f"{marker} {slot.number}: {mask(slot.identity.email)}"
                   f" ({slot.identity.plan or 'unknown plan'})")
         if live is not None and not any(
-            slot.identity.account_id == live.account_id for slot in slots
+            slot.identity.key == live.key for slot in slots
         ):
             print(f"  current login {mask(live.email)} is not saved — run `aswap codex add`")
     except codex_accounts.CodexAccountError as exc:

@@ -186,3 +186,89 @@ def test_cli_switch_without_tty_needs_yes_while_codex_runs(codex_home, tmp_path,
 
     _run_cli(monkeypatch, "switch", "2", "--yes")
     assert _live(codex_home) == _auth(*WORK, "w1")
+
+
+def _two_saved(codex_home: Path, tmp_path: Path) -> None:
+    _set_live(codex_home, _auth(*PERSONAL, "r1"))
+    codex_accounts.add()
+    other = tmp_path / "work.json"
+    other.write_bytes(_auth(*WORK, "w1"))
+    codex_accounts.add(other)
+
+
+def _refresh_live_on_read(monkeypatch, codex_home: Path, replacements: list[bytes]) -> None:
+    """After the switch's first read of auth.json, Codex rewrites it once per replacement."""
+    real_read = codex_accounts._read_bytes
+    auth = codex_home / "auth.json"
+    calls = {"auth": 0}
+
+    def read(path: Path):
+        if path == auth:
+            calls["auth"] += 1
+            if 2 <= calls["auth"] < 2 + len(replacements):
+                auth.write_bytes(replacements[calls["auth"] - 2])
+        return real_read(path)
+
+    monkeypatch.setattr(codex_accounts, "_read_bytes", read)
+
+
+def test_switch_keeps_tokens_refreshed_while_saving(codex_home, tmp_path, monkeypatch):
+    _two_saved(codex_home, tmp_path)
+    _refresh_live_on_read(monkeypatch, codex_home, [_auth(*PERSONAL, "r2-during-switch")])
+
+    codex_accounts.switch(WORK[0])
+
+    personal = codex_accounts.resolve(PERSONAL[0])
+    assert json.loads(personal.path.read_bytes())["tokens"]["refresh_token"] == "r2-during-switch"
+    assert _live(codex_home) == _auth(*WORK, "w1")
+
+
+def test_switch_stops_when_live_login_turns_into_unsaved_account(codex_home, tmp_path, monkeypatch):
+    _two_saved(codex_home, tmp_path)
+    stranger = _auth("x@other.dev", "acct-other", "s1")
+    _refresh_live_on_read(monkeypatch, codex_home, [stranger])
+
+    with pytest.raises(codex_accounts.CodexAccountError, match="unsaved account"):
+        codex_accounts.switch(WORK[0])
+    assert _live(codex_home) == stranger
+
+
+def test_switch_gives_up_when_live_file_keeps_changing(codex_home, tmp_path, monkeypatch):
+    _two_saved(codex_home, tmp_path)
+    churn = [_auth(*PERSONAL, f"r{n}") for n in range(2, 12)]
+    _refresh_live_on_read(monkeypatch, codex_home, churn)
+
+    with pytest.raises(codex_accounts.CodexAccountError, match="kept changing"):
+        codex_accounts.switch(WORK[0])
+    assert json.loads(_live(codex_home))["tokens"]["refresh_token"] != "w1"
+
+
+def test_same_workspace_different_people_get_separate_slots(codex_home, tmp_path):
+    shared = "acct-company-workspace"
+    first = tmp_path / "a.json"
+    first.write_bytes(_auth("a@company.dev", shared, "a1"))
+    second = tmp_path / "b.json"
+    second.write_bytes(_auth("b@company.dev", shared, "b1"))
+
+    codex_accounts.add(first)
+    slot, created = codex_accounts.add(second)
+
+    assert created and slot.number == 2
+
+
+def test_switch_reports_a_held_lock_instead_of_hanging(codex_home, tmp_path, monkeypatch):
+    import fcntl
+    import os
+
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(codex_accounts, "LOCK_ATTEMPTS", 2)
+    monkeypatch.setattr(codex_accounts, "LOCK_RETRY_SECONDS", 0)
+    holder = os.open(codex_home / "auth.json.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with pytest.raises(codex_accounts.CodexAccountError, match="held by another process"):
+            codex_accounts.switch(WORK[0])
+    finally:
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        os.close(holder)
+    assert _live(codex_home) == _auth(*PERSONAL, "r1")
