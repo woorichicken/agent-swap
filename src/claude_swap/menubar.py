@@ -124,7 +124,9 @@ AGENT_STATUS_COMMANDS = {
 }
 
 
-def codex_account_rows() -> list[tuple[str, bool, str]]:
+def codex_account_rows(
+    usage_by_number: dict[int, dict] | None = None, now: float | None = None,
+) -> list[tuple[str, bool, str]]:
     """Saved Codex logins as ``(label, is_live, switch_target)``, shown like Claude's rows."""
     from claude_swap import codex_accounts
     try:
@@ -138,6 +140,10 @@ def codex_account_rows() -> list[tuple[str, bool, str]]:
         is_live = live is not None and live.key == slot.identity.key
         plan = slot.identity.plan or "unknown plan"
         label = f"{slot.number}  {slot.identity.email}  ({plan})"
+        usage_text = codex_accounts.format_usage(
+            (usage_by_number or {}).get(slot.number), time.time() if now is None else now)
+        if usage_text:
+            label = f"{label}  {usage_text}"
         rows.append((label, is_live, str(slot.number)))
     return rows
 
@@ -803,12 +809,21 @@ def run(switcher) -> int:
                     updated["antigravity"] = prev["antigravity"]
                 self._other_agents = updated
                 self._other_agents_at = now
+                if "codex" in updated:
+                    self._refresh_codex_account_usage()
                 if allow_agy_probe and "antigravity" in updated:
                     self._agy_probe_at = now
                 return True
             except Exception:
                 self.switcher._logger.debug("menubar other-agents read failed", exc_info=True)
                 return False
+
+        def _refresh_codex_account_usage(self):
+            try:
+                from claude_swap import codex_accounts
+                self._codex_account_usage = codex_accounts.read_all_usage()
+            except Exception:
+                self.switcher._logger.debug("menubar codex account usage failed", exc_info=True)
 
         def _log_usage(self, snap):
             """Log each account's session/weekly limits when they change.
@@ -1024,7 +1039,7 @@ def run(switcher) -> int:
             return menu
 
         def _codex_account_items(self, rumps):
-            rows = codex_account_rows()
+            rows = codex_account_rows(getattr(self, "_codex_account_usage", None))
             items = []
             for label, is_live, target in rows:
                 item = rumps.MenuItem(

@@ -276,3 +276,99 @@ def remove(target: str) -> CodexSlot:
         raise CodexAccountError("that login is the live one; switch away before removing it")
     slot.path.unlink()
     return slot
+
+
+USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
+USAGE_TIMEOUT_SECONDS = 10
+MAX_USAGE_RESPONSE_BYTES = 512_000
+SECONDS_PER_HOUR = 3600
+SECONDS_PER_DAY = 86400
+AUTH_REJECTED_STATUSES = (401, 403)
+
+
+def _window_label(seconds: object) -> str:
+    if not isinstance(seconds, (int, float)) or seconds <= 0:
+        return "?"
+    if seconds % SECONDS_PER_DAY == 0:
+        return f"{int(seconds // SECONDS_PER_DAY)}d"
+    return f"{round(seconds / SECONDS_PER_HOUR)}h"
+
+
+def _usage_windows(rate_limit: object) -> list[dict]:
+    if not isinstance(rate_limit, dict):
+        return []
+    windows = []
+    for key in ("primary_window", "secondary_window"):
+        window = rate_limit.get(key)
+        if not isinstance(window, dict) or not isinstance(window.get("used_percent"), (int, float)):
+            continue
+        windows.append({
+            "label": _window_label(window.get("limit_window_seconds")),
+            "usedPercent": window["used_percent"],
+            "resetsAt": window.get("reset_at"),
+        })
+    return windows
+
+
+def read_slot_usage(slot: CodexSlot, *, timeout: float = USAGE_TIMEOUT_SECONDS) -> dict:
+    """Usage for a saved login, read with its access token only.
+
+    Never refreshes: a refresh would rotate the saved refresh token out from
+    under the copy Codex holds. An expired or rejected token reads as
+    ``token_expired`` until that account is live again and Codex renews it.
+    """
+    import time
+    import urllib.error
+    import urllib.request
+
+    try:
+        tokens = json.loads(slot.path.read_bytes())["tokens"]
+        access_token = str(tokens["access_token"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"status": "unavailable", "reason": "unreadable saved login"}
+    expires_at = _jwt_claims(access_token).get("exp")
+    if isinstance(expires_at, (int, float)) and expires_at <= time.time():
+        return {"status": "token_expired"}
+    request = urllib.request.Request(USAGE_URL, headers={
+        "Authorization": f"Bearer {access_token}",
+        "ChatGPT-Account-Id": slot.identity.account_id,
+        "Accept": "application/json",
+        "User-Agent": "agent-swap",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = json.loads(response.read(MAX_USAGE_RESPONSE_BYTES))
+    except urllib.error.HTTPError as exc:
+        if exc.code in AUTH_REJECTED_STATUSES:
+            return {"status": "token_expired"}
+        return {"status": "unavailable", "reason": f"HTTP {exc.code}"}
+    except (OSError, ValueError) as exc:
+        return {"status": "unavailable", "reason": type(exc).__name__}
+    if not isinstance(body, dict):
+        return {"status": "unavailable", "reason": "malformed response"}
+    return {
+        "status": "ok",
+        "plan": body.get("plan_type"),
+        "windows": _usage_windows(body.get("rate_limit")),
+    }
+
+
+def read_all_usage() -> dict[int, dict]:
+    capture_live()
+    return {slot.number: read_slot_usage(slot) for slot in list_slots()}
+
+
+def format_usage(usage: dict | None, now: float) -> str:
+    from claude_swap.agent_usage import _headline_window
+
+    if not usage:
+        return ""
+    if usage.get("status") == "token_expired":
+        return "token expired — switch to it to renew"
+    if usage.get("status") != "ok":
+        return "unavailable"
+    parts = [
+        _headline_window(f"{window['label']} {window['usedPercent']:g}%", window, now)
+        for window in usage.get("windows") or []
+    ]
+    return " · ".join(parts)

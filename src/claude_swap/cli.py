@@ -8,6 +8,7 @@ import math
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from claude_swap import __version__, paths, printer
@@ -1252,16 +1253,19 @@ Examples:
             slot = codex_accounts.remove(args.target)
             print(f"Removed Codex login {slot.number}: {mask(slot.identity.email)}")
             return
-        codex_accounts.capture_live()
+        usage = codex_accounts.read_all_usage()
         live = codex_accounts.live_identity()
         slots = codex_accounts.list_slots()
+        now = time.time()
         if not slots:
             print("No saved Codex logins. Run `aswap codex add` to save the current one.")
         for slot in slots:
             active = live is not None and live.key == slot.identity.key
             marker = "*" if active else " "
+            usage_text = codex_accounts.format_usage(usage.get(slot.number), now)
             print(f"{marker} {slot.number}: {mask(slot.identity.email)}"
-                  f" ({slot.identity.plan or 'unknown plan'})")
+                  f" ({slot.identity.plan or 'unknown plan'})"
+                  + (f"  {usage_text}" if usage_text else ""))
         if live is not None and not any(
             slot.identity.key == live.key for slot in slots
         ):

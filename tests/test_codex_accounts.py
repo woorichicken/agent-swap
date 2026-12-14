@@ -37,6 +37,16 @@ PERSONAL = ("me@gmail.com", "acct-personal")
 WORK = ("me@company.dev", "acct-work")
 
 
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    import urllib.request
+
+    def refuse(request, timeout):
+        raise OSError("network disabled in tests")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+
 @pytest.fixture
 def codex_home(tmp_path: Path, monkeypatch) -> Path:
     home = tmp_path / "codex-home"
@@ -167,7 +177,7 @@ def test_cli_list_marks_live_login_and_masks_emails(codex_home, monkeypatch, cap
     _run_cli(monkeypatch, "list")
 
     out = capsys.readouterr().out
-    assert "* 1: me***@gmail.com (plus)" in out
+    assert "* 1: me***@gmail.com (plus)  unavailable" in out
     assert PERSONAL[0] not in out
 
 
@@ -291,3 +301,75 @@ def test_menubar_rows_empty_without_saved_logins(codex_home):
     from claude_swap.menubar import codex_account_rows
 
     assert codex_account_rows() == []
+
+
+class _FakeResponse:
+    def __init__(self, body: dict):
+        self._raw = json.dumps(body).encode()
+
+    def read(self, _limit: int) -> bytes:
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+USAGE_BODY = {
+    "plan_type": "plus",
+    "rate_limit": {
+        "primary_window": {"used_percent": 13, "limit_window_seconds": 18000, "reset_at": 1_000_000 + 7_740},
+        "secondary_window": {"used_percent": 24, "limit_window_seconds": 604800, "reset_at": 1_000_000 + 460_800},
+    },
+}
+
+
+def test_slot_usage_reads_windows_with_access_token_only(codex_home, tmp_path, monkeypatch):
+    import urllib.request
+
+    _two_saved(codex_home, tmp_path)
+    seen = []
+
+    def fake_urlopen(request, timeout):
+        seen.append((request.full_url, request.get_header("Chatgpt-account-id")))
+        return _FakeResponse(USAGE_BODY)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    usage = codex_accounts.read_all_usage()
+
+    assert seen == [(codex_accounts.USAGE_URL, PERSONAL[1]), (codex_accounts.USAGE_URL, WORK[1])]
+    assert codex_accounts.format_usage(usage[1], now=1_000_000) == "5h 13% (2h 9m) · 7d 24% (5d 8h)"
+    assert json.loads(codex_accounts.resolve("1").path.read_bytes())["tokens"]["refresh_token"] == "r1"
+
+
+def test_slot_usage_rejected_token_reads_as_expired(codex_home, tmp_path, monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    _two_saved(codex_home, tmp_path)
+
+    def rejected(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", None, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", rejected)
+
+    usage = codex_accounts.read_slot_usage(codex_accounts.resolve("2"))
+
+    assert usage == {"status": "token_expired"}
+    assert codex_accounts.format_usage(usage, now=0).startswith("token expired")
+
+
+def test_menubar_row_carries_usage_like_claude_rows(codex_home, tmp_path):
+    from claude_swap.menubar import codex_account_rows
+
+    _two_saved(codex_home, tmp_path)
+    usage = {1: {"status": "ok", "windows": [
+        {"label": "7d", "usedPercent": 24, "resetsAt": 1_000_000 + 460_800}]}}
+
+    rows = codex_account_rows(usage, now=1_000_000)
+
+    assert rows[0] == ("1  me@gmail.com  (plus)  7d 24% (5d 8h)", True, "1")
+    assert rows[1] == ("2  me@company.dev  (plus)", False, "2")
