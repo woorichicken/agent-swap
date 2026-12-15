@@ -1196,8 +1196,11 @@ def _running_codex_processes() -> list[str]:
     return running
 
 
+RECENT_SESSION_MINUTES = 60
+
+
 def _codex_command(argv: list[str]) -> None:
-    """Handle `aswap codex [list|add|switch|auto|remove]` — saved Codex logins."""
+    """Handle `aswap codex [list|add|switch|auto|recent|remove]` — saved Codex logins."""
     from claude_swap import codex_accounts
 
     parser = argparse.ArgumentParser(
@@ -1211,6 +1214,7 @@ Examples:
   aswap codex add --from /tmp/codex-new/auth.json
   aswap codex switch 2
   aswap codex auto --dry-run               # would the live login be switched now?
+  aswap codex recent                       # conversations to reopen after a switch
   aswap codex list
         """,
     )
@@ -1226,6 +1230,10 @@ Examples:
     p_auto = sub.add_parser(
         "auto", help="Switch once if the live login reached the auto-switch threshold")
     p_auto.add_argument("--dry-run", action="store_true", help="Show the decision only")
+    p_recent = sub.add_parser(
+        "recent", help="Conversations to reopen after a switch, with their resume commands")
+    p_recent.add_argument("--minutes", type=int, default=RECENT_SESSION_MINUTES,
+                          help=f"Look back this far (default {RECENT_SESSION_MINUTES})")
     p_remove = sub.add_parser("remove", help="Forget a saved login")
     p_remove.add_argument("target", metavar="NUM|EMAIL")
     args = parser.parse_args(argv)
@@ -1251,7 +1259,8 @@ Examples:
                     return
             slot = codex_accounts.switch(args.target)
             print(f"Codex now uses login {slot.number}: {mask(slot.identity.email)}. "
-                  "Reopen Codex sessions to pick it up.")
+                  "Reopen Codex sessions to pick it up "
+                  "(`aswap codex recent` lists them with resume commands).")
             return
         if args.action == "auto":
             from claude_swap.settings import load_settings
@@ -1273,7 +1282,16 @@ Examples:
                 return
             slot = codex_accounts.switch(str(target))
             print(f"Codex now uses login {slot.number}: {mask(slot.identity.email)}. "
-                  "Reopen Codex sessions to pick it up.")
+                  "Reopen Codex sessions to pick it up "
+                  "(`aswap codex recent` lists them with resume commands).")
+            return
+        if args.action == "recent":
+            sessions = codex_accounts.recent_sessions(time.time() - args.minutes * 60)
+            if not sessions:
+                print(f"No Codex conversations in the last {args.minutes} minutes.")
+            for session in sessions:
+                stamp = time.strftime("%H:%M", time.localtime(session.modified_at))
+                print(f"{stamp}  {session.originator or '?'}\n  {session.resume_command}")
             return
         if args.action == "remove":
             slot = codex_accounts.remove(args.target)
@@ -1398,7 +1416,7 @@ Commands:
   %(prog)s swap <a> <b>               exchange two accounts' slot numbers
   %(prog)s move <a> <slot>            assign an account to a slot (swaps if taken)
   %(prog)s auto                       auto-switch when nearing rate limits
-  %(prog)s codex [list|add|switch|auto|remove]  saved Codex logins
+  %(prog)s codex [list|add|switch|auto|recent|remove]  saved Codex logins
   %(prog)s config [set KEY VALUE]     show or change settings (settings.json)
   %(prog)s unclaimed [--purge ID]     list or drop stashed credential entries
   %(prog)s export <path>              export accounts

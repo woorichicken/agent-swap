@@ -430,3 +430,56 @@ def test_live_at_threshold_reads_the_live_slot(codex_home, tmp_path):
 
     assert codex_accounts.live_at_threshold({1: _usage(100), 2: {"status": "token_expired"}}, 99)
     assert not codex_accounts.live_at_threshold({1: _usage(40), 2: _usage(0)}, 99)
+
+
+def _rollout(codex_home: Path, day: str, session_id: str, cwd: str, originator: str,
+             modified_at: float) -> Path:
+    import os
+
+    year, month, dom = day.split("-")
+    folder = codex_home / "sessions" / year / month / dom
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"rollout-{day}T10-00-00-{session_id}.jsonl"
+    meta = {"type": "session_meta",
+            "payload": {"id": session_id, "cwd": cwd, "originator": originator}}
+    path.write_text(json.dumps(meta) + "\n" + json.dumps({"type": "turn"}) + "\n")
+    os.utime(path, (modified_at, modified_at))
+    return path
+
+
+def test_recent_sessions_lists_newest_first_with_resume_commands(codex_home):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 15, 15, 0).timestamp()
+    _rollout(codex_home, "2026-12-15", "tui-1", "/work/my app", "codex-tui", now - 60)
+    _rollout(codex_home, "2026-12-15", "exec-1", "/work/batch", "codex_exec", now - 120)
+    _rollout(codex_home, "2026-12-15", "old-1", "/work/old", "codex-tui", now - 7200)
+
+    sessions = codex_accounts.recent_sessions(now - 3600, now=now)
+
+    assert [s.session_id for s in sessions] == ["tui-1", "exec-1"]
+    assert sessions[0].resume_command == "cd '/work/my app' && codex resume tui-1"
+    assert sessions[1].resume_command == "cd /work/batch && codex exec resume exec-1"
+
+
+def test_recent_sessions_crosses_midnight_and_skips_files_without_meta(codex_home):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 16, 0, 10).timestamp()
+    _rollout(codex_home, "2026-12-15", "late", "/w", "codex-tui", now - 900)
+    broken = _rollout(codex_home, "2026-12-16", "broken", "/w", "codex-tui", now - 60)
+    broken.write_text("not json\n")
+
+    sessions = codex_accounts.recent_sessions(now - 3600, now=now)
+
+    assert [s.session_id for s in sessions] == ["late"]
+
+
+def test_cli_recent_prints_resume_commands(codex_home, monkeypatch, capsys):
+    import time
+
+    _rollout(codex_home, time.strftime("%Y-%m-%d"), "tui-9", "/w", "codex-tui", time.time())
+
+    _run_cli(monkeypatch, "recent")
+
+    assert "cd /w && codex resume tui-9" in capsys.readouterr().out

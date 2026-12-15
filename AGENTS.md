@@ -13,6 +13,12 @@ Before proposing a new mechanism for another agent (Codex, BytePlus, ...), read 
 - Usage per saved login (`read_slot_usage`) uses the stored access token only and never refreshes. Codex rotates refresh tokens, so a refresh from agent-swap would invalidate the saved copy. An expired token shows "token expired — switch to it to renew".
 - `codex login` fails when `CODEX_HOME` points to a folder that does not exist. Create it first: `mkdir -m 700 ~/.codex-login-new`.
 
+## Running Codex sessions do not follow a switch (checked 2026-12-15)
+
+- openai/codex `codex-rs/login/src/auth/manager.rs` `reload_if_account_id_matches`: a running Codex re-reads `auth.json` only when the file holds the account it started with; a different account is skipped and the session fails with "signed in to another account". Its own token refresh writes only if the file still has its refresh token (`persist_rotation`), so it does not overwrite a switch.
+- So the way to move a conversation is close it and `codex resume <id>`; `aswap codex recent` lists the commands. Resuming a conversation started on another login was not tried yet (the other login was at its 5h limit).
+- Other tools, checked 2026-12-15: `Loongphy/codex-auth`, `shx2005/codex-account-switcher` swap the file and ask for a restart (same as here). `Lampese/codex-switcher` closes Codex, switches, then `codex queue --thread <id> --message "Continue the previous task."` and opens `codex://threads/<id>` (`src-tauri/src/commands/session_recovery.rs`). Switching without a restart needs a local proxy that swaps the auth header per request (`isxlan0/Codex_AccountSwitch`) or a Codex fork (`Loongphy/codext`).
+
 ## Tests
 
 - `tests/conftest.py` guards the real stores with an audit hook. To reach the real home inside a test, use `conftest._HOME_AT_FREEZE_TIME`; `_REAL_PATH_HOME()` in `tests/test_real_store_guard.py` resolves to the isolated test home.

@@ -101,6 +101,7 @@ aswap codex list                           # * marks the live login (emails mask
 aswap codex switch 2                       # or: aswap codex switch user@example.com
 aswap codex remove 2                       # forget a saved login (not the live one)
 aswap codex auto --dry-run                 # would the live login be switched now?
+aswap codex recent                         # conversations to reopen after a switch (last 60 min)
 ```
 
 - A switch first copies the live `auth.json` into its account's slot — Codex refreshes
@@ -108,8 +109,11 @@ aswap codex auto --dry-run                 # would the live login be switched no
   overwrite a live login that is not saved yet.
 - Saved logins live under the agent-swap backup root in `codex/<n>.json` (mode `0600`,
   like `auth.json` itself).
-- Codex sessions already running keep the old login and may ask you to sign in again;
-  reopen them. `switch` asks before switching while Codex runs (`--yes` skips the prompt).
+- Codex sessions already running keep the old login: Codex reloads `auth.json` only
+  when it holds the same account, and otherwise stops with "signed in to another
+  account". Close them and reopen with `codex resume <id>` (or `codex exec resume <id>`);
+  `aswap codex recent` prints those commands for the conversations written in the last
+  hour. `switch` asks before switching while Codex runs (`--yes` skips the prompt).
 - Do not run `codex logout` before switching: it may revoke the saved login's token.
 - The menu bar lists saved Codex logins under the Codex row, like Claude accounts, with a
   check on the live one and each login's usage windows with time until reset (read with the

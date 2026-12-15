@@ -425,3 +425,72 @@ def auto_switch(threshold: float, usage_by_number: dict[int, dict] | None = None
     if target is None:
         return None
     return switch(str(target))
+
+
+SESSIONS_DIRNAME = "sessions"
+SESSION_META_MAX_BYTES = 2_000_000
+EXEC_ORIGINATOR = "codex_exec"
+
+
+@dataclass(frozen=True)
+class RecentSession:
+    session_id: str
+    cwd: str
+    originator: str
+    modified_at: float
+
+    @property
+    def resume_command(self) -> str:
+        import shlex
+
+        resume = "codex exec resume" if self.originator == EXEC_ORIGINATOR else "codex resume"
+        return f"cd {shlex.quote(self.cwd)} && {resume} {self.session_id}"
+
+
+def _session_meta(path: Path) -> dict | None:
+    try:
+        with path.open("rb") as handle:
+            first = json.loads(handle.readline(SESSION_META_MAX_BYTES))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(first, dict) or first.get("type") != "session_meta":
+        return None
+    payload = first.get("payload")
+    return payload if isinstance(payload, dict) and payload.get("id") else None
+
+
+def recent_sessions(since: float, now: float | None = None) -> list[RecentSession]:
+    """Codex conversations written to since ``since``, newest first.
+
+    A running Codex keeps the login it started with, so after a switch these
+    are the conversations to reopen with ``codex resume`` on the new login.
+    """
+    from datetime import date, timedelta
+
+    now = time.time() if now is None else now
+    root = paths.get_codex_home() / SESSIONS_DIRNAME
+    day = date.fromtimestamp(since)
+    last_day = date.fromtimestamp(now)
+    found = []
+    while day <= last_day:
+        folder = root / f"{day:%Y}" / f"{day:%m}" / f"{day:%d}"
+        day += timedelta(days=1)
+        if not folder.is_dir():
+            continue
+        for path in folder.glob("rollout-*.jsonl"):
+            try:
+                modified_at = path.stat().st_mtime
+            except OSError:
+                continue
+            if modified_at < since:
+                continue
+            meta = _session_meta(path)
+            if meta is None:
+                continue
+            found.append(RecentSession(
+                session_id=str(meta["id"]),
+                cwd=str(meta.get("cwd") or Path.home()),
+                originator=str(meta.get("originator") or ""),
+                modified_at=modified_at,
+            ))
+    return sorted(found, key=lambda session: session.modified_at, reverse=True)

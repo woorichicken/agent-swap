@@ -844,7 +844,7 @@ def run(switcher) -> int:
                 return
             self._codex_stuck_noted = False
             message = (f"Now {codex_accounts.mask_email(slot.identity.email)}. "
-                       "Reopen Codex sessions to use it.")
+                       "Reopen Codex sessions (aswap codex recent).")
             self.switcher._logger.info("codex auto-switched to login %s", slot.number)
             with self._event_lock:
                 self._codex_notes.append(message)
@@ -1106,7 +1106,7 @@ def run(switcher) -> int:
                 rumps.notification(
                     "agent-swap", "Codex account switched",
                     f"Now {codex_accounts.mask_email(slot.identity.email)}. "
-                    "Reopen Codex sessions to use it.")
+                    "Reopen Codex sessions (aswap codex recent).")
                 self.on_refresh_now(None)
             return handler
 
