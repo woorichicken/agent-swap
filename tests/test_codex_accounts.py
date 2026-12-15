@@ -423,3 +423,10 @@ def test_cli_auto_dry_run_reports_without_switching(codex_home, tmp_path, monkey
 
     assert "Would switch login 1 -> 2" in capsys.readouterr().out
     assert _live(codex_home) == _auth(*PERSONAL, "r1")
+
+
+def test_live_at_threshold_reads_the_live_slot(codex_home, tmp_path):
+    _two_saved(codex_home, tmp_path)
+
+    assert codex_accounts.live_at_threshold({1: _usage(100), 2: {"status": "token_expired"}}, 99)
+    assert not codex_accounts.live_at_threshold({1: _usage(40), 2: _usage(0)}, 99)

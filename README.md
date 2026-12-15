@@ -121,7 +121,8 @@ aswap codex auto --dry-run                 # would the live login be switched no
   5 minutes, when the live login's busiest window reaches the Claude auto-switch threshold
   (`autoswitch.threshold`), it switches to the saved login with the most room that is below
   the line on every window, and notifies. Logins whose usage cannot be read (expired token)
-  are skipped. `aswap codex auto` does the same once from the terminal, without asking even
+  are skipped; saved access tokens last 10 days, so a login unused that long is skipped
+  until switched to by hand, and the menu bar says so once when nothing has room. `aswap codex auto` does the same once from the terminal, without asking even
   while Codex runs.
 
 ## Installation

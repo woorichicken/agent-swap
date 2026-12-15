@@ -403,6 +403,15 @@ def pick_auto_target(
     return min(candidates)[1] if candidates else None
 
 
+def live_at_threshold(usage_by_number: dict[int, dict], threshold: float) -> bool:
+    live = live_identity()
+    live_slot = _slot_for(live, list_slots()) if live is not None else None
+    if live_slot is None:
+        return False
+    peak = _peak_percent(usage_by_number.get(live_slot.number))
+    return peak is not None and peak >= threshold
+
+
 def auto_switch(threshold: float, usage_by_number: dict[int, dict] | None = None) -> CodexSlot | None:
     """Switch away from the live login when it hit ``threshold``. Returns the new slot."""
     usage_by_number = read_all_usage() if usage_by_number is None else usage_by_number

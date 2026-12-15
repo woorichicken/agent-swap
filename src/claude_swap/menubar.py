@@ -839,13 +839,30 @@ def run(switcher) -> int:
                 self.switcher._logger.warning("codex auto-switch failed: %s", e)
                 return
             if slot is None:
+                self._note_codex_stuck(codex_accounts.live_at_threshold(
+                    self._codex_account_usage, self._threshold()))
                 return
+            self._codex_stuck_noted = False
             message = (f"Now {codex_accounts.mask_email(slot.identity.email)}. "
                        "Reopen Codex sessions to use it.")
             self.switcher._logger.info("codex auto-switched to login %s", slot.number)
             with self._event_lock:
                 self._codex_notes.append(message)
             self._codex_account_usage = codex_accounts.read_all_usage()
+
+        def _note_codex_stuck(self, at_threshold):
+            """Say once per stretch that Codex is at the line with nowhere to go."""
+            if not at_threshold:
+                self._codex_stuck_noted = False
+                return
+            if getattr(self, "_codex_stuck_noted", False):
+                return
+            self._codex_stuck_noted = True
+            self.switcher._logger.warning("codex auto-switch: live login at threshold, no saved login has room")
+            with self._event_lock:
+                self._codex_notes.append(
+                    "Codex is at its limit and no saved login has room "
+                    "(a login unused for 10+ days shows token expired until switched to).")
 
         def _log_usage(self, snap):
             """Log each account's session/weekly limits when they change.
@@ -942,7 +959,7 @@ def run(switcher) -> int:
                 events, self._engine_events = self._engine_events, []
                 codex_notes, self._codex_notes = self._codex_notes, []
             for note in codex_notes:
-                rumps.notification("agent-swap", "Codex auto-switched", note)
+                rumps.notification("agent-swap", "Codex auto-switch", note)
             for ev in events:
                 if ev.kind == "switch" and not getattr(ev, "dry_run", False):
                     rumps.notification("agent-swap", "Auto-switched account", ev.human())
