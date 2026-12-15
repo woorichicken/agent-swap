@@ -1197,7 +1197,7 @@ def _running_codex_processes() -> list[str]:
 
 
 def _codex_command(argv: list[str]) -> None:
-    """Handle `aswap codex [list|add|switch|remove]` — saved Codex logins."""
+    """Handle `aswap codex [list|add|switch|auto|remove]` — saved Codex logins."""
     from claude_swap import codex_accounts
 
     parser = argparse.ArgumentParser(
@@ -1210,6 +1210,7 @@ Examples:
   mkdir -m 700 /tmp/codex-new && CODEX_HOME=/tmp/codex-new codex login
   aswap codex add --from /tmp/codex-new/auth.json
   aswap codex switch 2
+  aswap codex auto --dry-run               # would the live login be switched now?
   aswap codex list
         """,
     )
@@ -1222,6 +1223,9 @@ Examples:
     p_switch.add_argument("target", metavar="NUM|EMAIL")
     p_switch.add_argument("--yes", action="store_true",
                           help="Switch even while Codex is running, without asking")
+    p_auto = sub.add_parser(
+        "auto", help="Switch once if the live login reached the auto-switch threshold")
+    p_auto.add_argument("--dry-run", action="store_true", help="Show the decision only")
     p_remove = sub.add_parser("remove", help="Forget a saved login")
     p_remove.add_argument("target", metavar="NUM|EMAIL")
     args = parser.parse_args(argv)
@@ -1246,6 +1250,28 @@ Examples:
                     print("Cancelled.")
                     return
             slot = codex_accounts.switch(args.target)
+            print(f"Codex now uses login {slot.number}: {mask(slot.identity.email)}. "
+                  "Reopen Codex sessions to pick it up.")
+            return
+        if args.action == "auto":
+            from claude_swap.settings import load_settings
+            threshold = load_settings(paths.get_backup_root()).threshold
+            usage = codex_accounts.read_all_usage()
+            live = codex_accounts.live_identity()
+            live_slot = next((slot for slot in codex_accounts.list_slots()
+                              if live is not None and slot.identity.key == live.key), None)
+            if live_slot is None:
+                print("The current Codex login is not saved; nothing to do.")
+                return
+            target = codex_accounts.pick_auto_target(usage, live_slot.number, threshold)
+            if target is None:
+                print(f"Staying on login {live_slot.number} (threshold {threshold:g}%).")
+                return
+            if args.dry_run:
+                print(f"Would switch login {live_slot.number} -> {target} "
+                      f"(threshold {threshold:g}%).")
+                return
+            slot = codex_accounts.switch(str(target))
             print(f"Codex now uses login {slot.number}: {mask(slot.identity.email)}. "
                   "Reopen Codex sessions to pick it up.")
             return
@@ -1372,7 +1398,7 @@ Commands:
   %(prog)s swap <a> <b>               exchange two accounts' slot numbers
   %(prog)s move <a> <slot>            assign an account to a slot (swaps if taken)
   %(prog)s auto                       auto-switch when nearing rate limits
-  %(prog)s codex [list|add|switch|remove]  saved Codex logins
+  %(prog)s codex [list|add|switch|auto|remove]  saved Codex logins
   %(prog)s config [set KEY VALUE]     show or change settings (settings.json)
   %(prog)s unclaimed [--purge ID]     list or drop stashed credential entries
   %(prog)s export <path>              export accounts

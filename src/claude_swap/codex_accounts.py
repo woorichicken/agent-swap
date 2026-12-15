@@ -372,3 +372,47 @@ def format_usage(usage: dict | None, now: float) -> str:
         for window in usage.get("windows") or []
     ]
     return " · ".join(parts)
+
+
+def _peak_percent(usage: dict | None) -> float | None:
+    if not usage or usage.get("status") != "ok":
+        return None
+    percents = [window["usedPercent"] for window in usage.get("windows") or []]
+    return max(percents) if percents else None
+
+
+def pick_auto_target(
+    usage_by_number: dict[int, dict], live_number: int, threshold: float,
+) -> int | None:
+    """The saved login to move to once the live one reaches ``threshold``.
+
+    Moves only when the live login's busiest window is at or past the line and
+    another login reads below it on every window; picks the one with the most
+    room. Unknown usage on either side means stay.
+    """
+    live_peak = _peak_percent(usage_by_number.get(live_number))
+    if live_peak is None or live_peak < threshold:
+        return None
+    candidates = [
+        (peak, number)
+        for number, usage in usage_by_number.items()
+        if number != live_number
+        and (peak := _peak_percent(usage)) is not None
+        and peak < threshold
+    ]
+    return min(candidates)[1] if candidates else None
+
+
+def auto_switch(threshold: float, usage_by_number: dict[int, dict] | None = None) -> CodexSlot | None:
+    """Switch away from the live login when it hit ``threshold``. Returns the new slot."""
+    usage_by_number = read_all_usage() if usage_by_number is None else usage_by_number
+    live = live_identity()
+    if live is None:
+        return None
+    live_slot = _slot_for(live, list_slots())
+    if live_slot is None:
+        return None
+    target = pick_auto_target(usage_by_number, live_slot.number, threshold)
+    if target is None:
+        return None
+    return switch(str(target))

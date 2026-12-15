@@ -100,6 +100,7 @@ rm -r ~/.codex-login-new
 aswap codex list                           # * marks the live login (emails masked)
 aswap codex switch 2                       # or: aswap codex switch user@example.com
 aswap codex remove 2                       # forget a saved login (not the live one)
+aswap codex auto --dry-run                 # would the live login be switched now?
 ```
 
 - A switch first copies the live `auth.json` into its account's slot — Codex refreshes
@@ -116,6 +117,12 @@ aswap codex remove 2                       # forget a saved login (not the live 
   login is live again); click another to switch. Add account ▸ Codex saves the live login. The menu
   bar's "sign in / change account" runs a plain `codex login`, which replaces the live
   login — run `aswap codex add` first to keep it.
+- Auto-switch: Settings ▸ "Codex auto-switch" in the menu bar (off by default). Every
+  5 minutes, when the live login's busiest window reaches the Claude auto-switch threshold
+  (`autoswitch.threshold`), it switches to the saved login with the most room that is below
+  the line on every window, and notifies. Logins whose usage cannot be read (expired token)
+  are skipped. `aswap codex auto` does the same once from the terminal, without asking even
+  while Codex runs.
 
 ## Installation
 

@@ -373,3 +373,53 @@ def test_menubar_row_carries_usage_like_claude_rows(codex_home, tmp_path):
 
     assert rows[0] == ("1  me@gmail.com  (plus)  7d 24% (5d 8h)", True, "1")
     assert rows[1] == ("2  me@company.dev  (plus)", False, "2")
+
+
+def _usage(*percents: float) -> dict:
+    return {"status": "ok", "windows": [
+        {"label": "5h", "usedPercent": pct, "resetsAt": None} for pct in percents]}
+
+
+def test_auto_target_moves_off_a_full_login_to_the_one_with_most_room():
+    usage = {1: _usage(100, 44), 2: _usage(0, 30), 3: _usage(0, 10)}
+
+    assert codex_accounts.pick_auto_target(usage, live_number=1, threshold=99) == 3
+
+
+def test_auto_target_stays_below_the_line_or_without_a_usable_alternative():
+    assert codex_accounts.pick_auto_target(
+        {1: _usage(98), 2: _usage(0)}, live_number=1, threshold=99) is None
+    assert codex_accounts.pick_auto_target(
+        {1: _usage(100), 2: _usage(99)}, live_number=1, threshold=99) is None
+    assert codex_accounts.pick_auto_target(
+        {1: _usage(100), 2: {"status": "token_expired"}}, live_number=1, threshold=99) is None
+    assert codex_accounts.pick_auto_target(
+        {1: {"status": "unavailable"}, 2: _usage(0)}, live_number=1, threshold=99) is None
+
+
+def test_auto_switch_installs_the_target_and_keeps_the_full_login_saved(codex_home, tmp_path):
+    _two_saved(codex_home, tmp_path)
+
+    slot = codex_accounts.auto_switch(99, {1: _usage(100), 2: _usage(5)})
+
+    assert slot is not None and slot.number == 2
+    assert _live(codex_home) == _auth(*WORK, "w1")
+    assert (codex_accounts.store_dir() / "1.json").read_bytes() == _auth(*PERSONAL, "r1")
+
+
+def test_auto_switch_leaves_a_login_under_the_line_alone(codex_home, tmp_path):
+    _two_saved(codex_home, tmp_path)
+
+    assert codex_accounts.auto_switch(99, {1: _usage(50), 2: _usage(0)}) is None
+    assert _live(codex_home) == _auth(*PERSONAL, "r1")
+
+
+def test_cli_auto_dry_run_reports_without_switching(codex_home, tmp_path, monkeypatch, capsys):
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(codex_accounts, "read_all_usage",
+                        lambda: {1: _usage(100), 2: _usage(0)})
+
+    _run_cli(monkeypatch, "auto", "--dry-run")
+
+    assert "Would switch login 1 -> 2" in capsys.readouterr().out
+    assert _live(codex_home) == _auth(*PERSONAL, "r1")

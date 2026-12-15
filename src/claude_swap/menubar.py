@@ -234,6 +234,7 @@ class MenuBarSettings:
     title_scoped: bool = False  # append per-model weekly limits (e.g. Fable) to the title
     refresh_interval: int = 60
     auto_switch_enabled: bool = False
+    codex_auto_switch_enabled: bool = False
     show_codex: bool = True  # Codex usage row in the menu
     show_muse: bool = True  # Muse usage row in the menu
     show_antigravity: bool = True  # Antigravity status row in the menu
@@ -735,6 +736,7 @@ def run(switcher) -> int:
             # background thread while enabled.
             self._engine = None
             self._engine_events: list = []
+            self._codex_notes: list[str] = []
             self._event_lock = threading.Lock()
             self.rebuild_menu()
             # Background display refresh on the user's interval, plus a fast
@@ -824,6 +826,26 @@ def run(switcher) -> int:
                 self._codex_account_usage = codex_accounts.read_all_usage()
             except Exception:
                 self.switcher._logger.debug("menubar codex account usage failed", exc_info=True)
+                return
+            if self.settings.codex_auto_switch_enabled:
+                self._codex_auto_switch()
+
+        def _codex_auto_switch(self):
+            """Move Codex to another saved login once the live one hits the Claude threshold."""
+            from claude_swap import codex_accounts
+            try:
+                slot = codex_accounts.auto_switch(self._threshold(), self._codex_account_usage)
+            except (OSError, codex_accounts.CodexAccountError) as e:
+                self.switcher._logger.warning("codex auto-switch failed: %s", e)
+                return
+            if slot is None:
+                return
+            message = (f"Now {codex_accounts.mask_email(slot.identity.email)}. "
+                       "Reopen Codex sessions to use it.")
+            self.switcher._logger.info("codex auto-switched to login %s", slot.number)
+            with self._event_lock:
+                self._codex_notes.append(message)
+            self._codex_account_usage = codex_accounts.read_all_usage()
 
         def _log_usage(self, snap):
             """Log each account's session/weekly limits when they change.
@@ -918,6 +940,9 @@ def run(switcher) -> int:
         def _drain_engine_events(self):
             with self._event_lock:
                 events, self._engine_events = self._engine_events, []
+                codex_notes, self._codex_notes = self._codex_notes, []
+            for note in codex_notes:
+                rumps.notification("agent-swap", "Codex auto-switched", note)
             for ev in events:
                 if ev.kind == "switch" and not getattr(ev, "dry_run", False):
                     rumps.notification("agent-swap", "Auto-switched account", ev.human())
@@ -1212,6 +1237,11 @@ def run(switcher) -> int:
                 auto.add(ch)
             menu.add(auto)
 
+            codex_auto = rumps.MenuItem(
+                f"Codex auto-switch (at {current}%)", callback=self.on_toggle_codex_autoswitch)
+            codex_auto.state = 1 if self.settings.codex_auto_switch_enabled else 0
+            menu.add(codex_auto)
+
             return menu
 
         # ---- callbacks --------------------------------------------------------
@@ -1379,6 +1409,12 @@ def run(switcher) -> int:
             else:
                 self._stop_engine()
             self.rebuild_menu()
+
+        def on_toggle_codex_autoswitch(self, _sender):
+            self.settings.codex_auto_switch_enabled = not self.settings.codex_auto_switch_enabled
+            self._save_and_rebuild()
+            if self.settings.codex_auto_switch_enabled:
+                self.refresh_async(full=True)
 
         def _make_threshold(self, pct):
             def cb(_sender):
