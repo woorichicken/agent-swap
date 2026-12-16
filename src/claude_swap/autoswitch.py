@@ -288,7 +288,10 @@ class PollEvent(AutoSwitchEvent):
     def _describe(self, num: str) -> str:
         wins = self.windows.get(num)
         if wins:
-            return " · ".join(f"{name} {pct:.0f}%" for name, pct in wins.items())
+            return " · ".join(
+                "at limit" if name == oauth.REJECTED_LABEL else f"{name} {pct:.0f}%"
+                for name, pct in wins.items()
+            )
         h = self.headroom.get(num)
         if h is not None:
             return f"{100 - h:.0f}%"
@@ -312,7 +315,11 @@ class PollEvent(AutoSwitchEvent):
                 self.threshold,
                 self.weekly_threshold,
             )
-            used = f"{binding.label} {binding.pct:.0f}% used"
+            used = (
+                "at limit (usage checks paused)"
+                if binding.label == oauth.REJECTED_LABEL
+                else f"{binding.label} {binding.pct:.0f}% used"
+            )
             line = binding.line
         elif h is not None:
             used = f"{100 - h:.0f}% used"

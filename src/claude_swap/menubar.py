@@ -380,7 +380,7 @@ def usage_summary(
     if isinstance(rejected, dict):
         # A refused setup-token probe leads the row: the account is at its
         # limit until the refusal ends, however low the windows below read.
-        seg = "rejected (!)"
+        seg = "at limit (!)"
         countdown = _live_countdown(rejected, now)
         if countdown:
             seg += f" ({countdown})"
@@ -463,7 +463,7 @@ def format_title(
     if settings.show_account_name:
         segments.append(alias if alias else _local_part(active_email))
     if isinstance(active_usage, dict) and isinstance(active_usage.get("rejected"), dict):
-        segments.append("rejected (!)")
+        segments.append("at limit")
     if settings.title_pct in ("5h", "both"):
         p = _window_pct(active_usage, "five_hour")
         if p is not None:

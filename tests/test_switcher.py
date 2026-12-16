@@ -1404,7 +1404,7 @@ class TestSetupTokenHeaderProbeWiring:
             "rejected": {"retry_after_s": None, "resets_at": None},
             "source": oauth.USAGE_SOURCE_HEADERS,
         }
-        assert _format_usage_lines(rejected)[-1] == "probe: rejected"
+        assert _format_usage_lines(rejected)[-1] == "limit: reached"
 
 
 class TestAdoptSessionCredential:

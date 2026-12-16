@@ -164,9 +164,9 @@ def usage_rows(
         # A refused setup-token probe: at its limit until the refusal ends,
         # whatever the windows above say (auto-switching excludes it).
         reset, reset_full = _reset_parts(rejected, now)
-        suffix = f"rejected (!)  {reset}" if reset else "rejected (!)"
-        suffix_full = f"rejected (!)  {reset_full}" if reset_full else "rejected (!)"
-        rows.append(("probe", 100.0, suffix, suffix_full))
+        suffix = f"at limit (!)  {reset}" if reset else "at limit (!)"
+        suffix_full = f"at limit (!)  {reset_full}" if reset_full else "at limit (!)"
+        rows.append(("limit", 100.0, suffix, suffix_full))
     return rows
 
 
@@ -359,7 +359,7 @@ def mini_account_text(
         if float(w["pct"]) >= 100
     ]
     if isinstance(last_good, dict) and isinstance(last_good.get("rejected"), dict):
-        maxed.append("rejected")  # a refused setup-token probe
+        maxed.append("at limit")  # a refused setup-token probe
     for name in maxed:
         if parts:
             text.append(" · ", style=palette.track)

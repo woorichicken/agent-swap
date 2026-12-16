@@ -568,8 +568,11 @@ off by default. Other per-model windows and extra-usage spend are not in those
 headers. A reading missing the 5h or 7d window (or a window `autoswitch.model`
 names) is shown but not used for auto-switching, and a probe the server rejects
 for quota marks the account as at its limit, with no further probe, until the
-refusal's `Retry-After` passes. A bare 429 without that rejection is treated like
-any other failed fetch.
+refusal's `Retry-After` passes. `cswap list` shows that as
+`limit: reached · usage checks paused until 13:00`, and the menu bar and dashboard as
+`at limit`: the account has no room, not a refused login. `list --json` keeps the
+`rejected` object. A bare 429 without that rejection is treated like any other failed
+fetch.
 
 **API-key accounts.** Any bare `sk-ant-...` value that is not an OAuth token
 (`sk-ant-oat...`) registers a managed API-key account (the kind Claude Code uses

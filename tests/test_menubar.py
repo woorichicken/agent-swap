@@ -161,7 +161,7 @@ def test_usage_summary_leads_with_a_probe_rejection():
             ).isoformat(),
         },
     }
-    assert menubar.usage_summary(usage, _NOW) == "rejected (!) (1h 0m) · 5h 20% · 7d 30%"
+    assert menubar.usage_summary(usage, _NOW) == "at limit (!) (1h 0m) · 5h 20% · 7d 30%"
 
 
 def test_usage_summary_scoped_over_limit_marker():
@@ -296,7 +296,7 @@ def test_usage_log_key_ignores_clock_tracks_pct():
 def test_format_title_flags_a_rejected_active_account():
     s = menubar.MenuBarSettings(show_account_name=True, title_pct="5h")
     usage = {**_USAGE, "rejected": {"retry_after_s": None, "resets_at": None}}
-    assert menubar.format_title("loc@papaya.asia", usage, s) == "⇄ loc · rejected (!) · 42%"
+    assert menubar.format_title("loc@papaya.asia", usage, s) == "⇄ loc · at limit · 42%"
 
 
 def test_format_title_name_and_5h():
