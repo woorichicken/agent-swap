@@ -1966,3 +1966,12 @@ class TestImportUsageCli:
                 cli.main()
         assert exc.value.code == 2
         assert message in capsys.readouterr().err
+
+
+def test_unclaimed_reason_words_name_the_entry_and_keep_the_code():
+    assert cli.unclaimed_reason_words("displaced-live-login") == (
+        "a login that a switch replaced before it was saved [displaced-live-login]")
+    assert cli.unclaimed_reason_words("consume-gate-cas-conflict").startswith(
+        "a refreshed login that could not be written back")
+    assert cli.unclaimed_reason_words("something-new") == "something-new"
+    assert cli.unclaimed_reason_words(None) == "kept with no record of why"

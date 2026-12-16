@@ -427,14 +427,33 @@ def _unclaimed_command(argv: list[str]) -> None:
             return
         for entry_id, meta in sorted(entries.items()):
             slot = meta.get("configSlot") or "?"
-            reason = meta.get("reason") or "orphaned (no manifest row)"
-            print(f"{entry_id}  slot {slot}  {reason}")
+            print(f"{entry_id}  slot {slot}  {unclaimed_reason_words(meta.get('reason'))}")
+        print(dimmed("Kept so no login is lost. Drop one with: cswap unclaimed --purge ID"))
     except ClaudeSwitchError as e:
         error(f"Error: {e}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
         sys.exit(130)
+
+
+UNCLAIMED_REASON_WORDS = {
+    "displaced-live-login": "a login that a switch replaced before it was saved",
+    "foreign": "a login that is not one of your accounts, replaced by a switch",
+    "alien": "a login that is not one of your accounts, replaced by a switch",
+    "known-foreign": "a saved account's login found in another slot, replaced by a switch",
+}
+UNCLAIMED_GATE_PREFIX = "consume-gate-"
+
+
+def unclaimed_reason_words(reason: str | None) -> str:
+    """What an unclaimed entry is, in words; the raw code stays in brackets."""
+    if not reason:
+        return "kept with no record of why"
+    words = UNCLAIMED_REASON_WORDS.get(reason)
+    if words is None and reason.startswith(UNCLAIMED_GATE_PREFIX):
+        words = "a refreshed login that could not be written back to its slot"
+    return f"{words} [{reason}]" if words else reason
 
 
 def _swap_command(argv: list[str]) -> None:

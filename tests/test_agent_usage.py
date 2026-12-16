@@ -179,7 +179,7 @@ def test_codex_oversized_response(executable, monkeypatch):
 
 
 @pytest.mark.parametrize("allowance,reason,expected", [
-    (None, "no_allowance", "Muse · no plan allowance (no_allowance)"),
+    (None, "no_allowance", "Muse · no plan allowance"),
     ({"used": 12, "limit": 100}, None, "Muse · used:12 · limit:100"),
     ({"nested": {"remaining": 0}, "name": "구독"}, None,
      'Muse · nested:{"remaining": 0} · name:"구독"'),
@@ -276,7 +276,7 @@ def test_list_appends_other_agents(executable, monkeypatch, temp_home, capsys, j
         assert output.endswith(
             "Other agents:\n"
             "  Codex · 5h 0% · weekly 67.5% · Credits 12\n"
-            "  Muse · no plan allowance (no_allowance)\n"
+            "  Muse · no plan allowance\n"
         )
 
 
@@ -340,7 +340,7 @@ def test_agent_menu_rows_split_headline_and_details():
     headline, details = agent_usage.agent_menu_rows("muse", muse)
     assert headline == "today 3 req · ~$0.12"
     assert details[0] == "Input 2.0M (cached 1.5M) · output 4K"
-    assert details[-1] == "No plan allowance (no_allowance)"
+    assert details[-1] == "No plan allowance"
     assert agent_usage.agent_menu_rows("muse", {"status": "unavailable", "reason": "timed out"}) == (
         "unavailable (timed out)", [])
     agy_no_quota = {
@@ -906,3 +906,9 @@ def test_codex_row_names_both_windows_by_their_length():
              "credits": {"balance": "0", "hasCredits": False}, "planType": "plus"}
     headline, _ = agent_usage.agent_menu_rows("codex", codex, now=now)
     assert headline == "5h 10% (1h 0m) · 7d 44% (3d 0h)"
+
+
+def test_muse_allowance_keeps_a_reason_that_adds_something():
+    reading = {"status": "ok", "allowance": None, "reason": "plan expired"}
+    headline, _ = agent_usage.agent_menu_rows("muse", reading)
+    assert headline == "no plan allowance (plan expired)"

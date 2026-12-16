@@ -1235,7 +1235,9 @@ def agent_menu_rows(
         ]
         return " · ".join(parts), details
     if reading["allowance"] is None:
-        allowance = f"no plan allowance ({_single_line(reading.get('reason') or 'unknown')})"
+        reason = _single_line(reading.get("reason") or "")
+        restated = reason.replace("_", " ").lower() in ("", "no allowance", "unknown", "none")
+        allowance = "no plan allowance" if restated else f"no plan allowance ({reason})"
         today = reading.get("today")
         if not today:
             return allowance, []
