@@ -18,6 +18,9 @@ Ideas parked for later. Each item says what is true today and what would trigger
 | 13 | Menu bar: say whether the keychain alert is about the menu bar running under launchd | The alert asks to relaunch with `cswap menubar` from a Terminal; whether it fires under the LaunchAgent was not checked (2026-12-16 review) | The alert appears while the menu bar runs as a service |
 | 14 | Use the alias wherever an account is named (`status`, switch history, `switch` messages) | `list` and the auto-switch notification use the alias (2026-12-16); `cswap status`, `Switched to Account-3 (…)` and the menu's switch history (parsed from the `Switched from account X to Y` log line) still use numbers | Someone mixes up accounts by number |
 | 15 | Menu bar "Add setup-token": email optional, and say usage needs `usage.headerProbe` | The CLI takes the email as optional; the menu bar dialog requires it and says nothing about why usage stays empty after adding | A setup-token added from the menu bar shows no usage |
+| 16 | Plain words for the other agents' failure codes | BytePlus shows `unavailable (exit code 1)`, Antigravity `probe failed: OSError: …` and `Quota unavailable (…)` (agent_usage.py) — the cause behind each code was not checked (2026-12-16 review) | Someone has to look up what a code means |
+| 17 | One app name in the menu bar | The menu header says claude-swap while Quit and alerts say agent-swap | Next menu bar layout change |
+| 18 | After `cswap add`, one line on what to do next | Success prints the saved slot only; nothing says to `/login` the next account or try `aswap list` | First-run feedback |
 
 Measured 2026-11-05: one Codex usage read takes ~1.0 s (app-server start), Muse local read ~0 s — refresh cost is not a concern.
 Measured 2026-11-20: Antigravity PTY `/usage` probe takes ~6 s cold (cached 10 min -> ~0 s warm; local log/DB read ~0 s).

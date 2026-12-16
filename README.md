@@ -38,10 +38,10 @@
 ```bash
 uv tool install git+https://github.com/woorichicken/agent-swap
 
-# Log into Claude Code with your first account, then save it
+# Log into Claude Code with your first account (claude, then /login), then save it
 cswap add
 
-# Log in with another account (do not /logout first), save it too
+# In claude, /login with another account (do not /logout first), save it too
 cswap add
 
 # Every account's 5-hour / 7-day usage, plus Codex, Muse, and BytePlus
@@ -180,7 +180,7 @@ cswap add
 
 ### Add more accounts
 
-Log in with another account, then:
+Log in with another account (in `claude`, type `/login`; do not `/logout` first), then:
 
 ```bash
 cswap add
