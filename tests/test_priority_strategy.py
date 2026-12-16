@@ -399,3 +399,62 @@ def test_priority_strategy_uses_existing_configurable_cutoffs(tmp_path):
     assert settings.threshold == 85
     assert settings.weekly_threshold == 99.9
 
+
+
+def _weekly_only(h, pct, days, *, headers=True, refused_hours=None):
+    """A 7d-only reading as plans without a 5h window report it."""
+    reading = {"seven_day": {"pct": pct, "resets_at": _iso_at(h.clock.now + days * 86400)}}
+    if headers:
+        reading["source"] = "headers"
+    if refused_hours is not None:
+        until = _iso_at(h.clock.now + refused_hours * 3600)
+        reading["rejected"] = {"retry_after_s": refused_hours * 3600, "resets_at": until}
+    return reading
+
+
+def personal_first(temp_home, active, strategy="priority-consume-first"):
+    """README 'Which strategy': own accounts 2 and 3 tiered, work account 1 the fallback."""
+    h = EngineHarness(temp_home, strategy=strategy, threshold=99, hysteresis_pct=0)
+    for num in (1, 2, 3):
+        h.seed(num, f"account-{num}@example.test")
+    h.switcher.set_account_priority("2", 100)
+    h.switcher.set_account_priority("3", 100)
+    h.make_live(f"account-{active}@example.test", active)
+    data = h.switcher._get_sequence_data()
+    data["activeAccountNumber"] = active
+    h.switcher._write_json(h.switcher.sequence_file, data)
+    return h
+
+
+def test_spends_the_sooner_resetting_own_account_first(temp_home):
+    h = personal_first(temp_home, active=2)
+    values = {"1": _weekly_only(h, 9, 5, headers=False),
+              "2": _weekly_only(h, 0, 7), "3": _weekly_only(h, 50, 3)}
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 3
+
+
+def test_uses_the_fallback_only_when_every_own_account_is_out(temp_home):
+    h = personal_first(temp_home, active=3)
+    values = {"1": _weekly_only(h, 7, 3, headers=False),
+              "2": _weekly_only(h, 100, 0.125, refused_hours=3),
+              "3": _weekly_only(h, 99, 0.01)}
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1
+
+
+def test_returns_from_the_fallback_once_an_own_account_has_room(temp_home):
+    h = personal_first(temp_home, active=1)
+    values = {"1": _weekly_only(h, 9, 3, headers=False),
+              "2": _weekly_only(h, 100, 0.08, refused_hours=2),
+              "3": _weekly_only(h, 0, 7)}
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 3
+
+
+def test_consume_first_would_spend_the_fallback_first(temp_home):
+    h = personal_first(temp_home, active=3, strategy="consume-first")
+    values = {"1": _weekly_only(h, 9, 3, headers=False),
+              "2": _weekly_only(h, 0, 7), "3": _weekly_only(h, 10, 7)}
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1
