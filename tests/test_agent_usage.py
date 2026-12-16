@@ -878,3 +878,31 @@ def test_read_other_agents_includes_byteplus(executable):
     agents = read_other_agents()
     assert agents["byteplus"]["status"] == "ok"
     assert agents["byteplus"]["primary"]["usedPercent"] == 42.43216567164179
+
+
+def test_codex_limits_keep_the_window_length():
+    limits = agent_usage._codex_limits({"rateLimits": {
+        "primary": {"usedPercent": 3, "windowDurationMins": 10080, "resetsAt": 1797917784},
+        "secondary": None, "credits": {"balance": "0", "hasCredits": False}, "planType": "pro"}})
+    assert limits["primary"] == {"usedPercent": 3, "resetsAt": 1797917784, "windowMinutes": 10080}
+
+
+def test_codex_row_names_a_seven_day_primary_by_its_length():
+    now = datetime.fromisoformat("2026-12-16T10:00:00+09:00").timestamp()
+    codex = {"status": "ok",
+             "primary": {"usedPercent": 3, "resetsAt": now + 6 * 86400 + 4 * 3600, "windowMinutes": 10080},
+             "secondary": None,
+             "credits": {"balance": "0", "hasCredits": False}, "planType": "pro"}
+    headline, details = agent_usage.agent_menu_rows("codex", codex, now=now)
+    assert headline == "7d 3% (6d 4h)"
+    assert details[0].startswith("7d 3% (resets 6d 4h")
+
+
+def test_codex_row_names_both_windows_by_their_length():
+    now = datetime.fromisoformat("2026-12-16T10:00:00+09:00").timestamp()
+    codex = {"status": "ok",
+             "primary": {"usedPercent": 10, "resetsAt": now + 3600, "windowMinutes": 300},
+             "secondary": {"usedPercent": 44, "resetsAt": now + 3 * 86400, "windowMinutes": 10080},
+             "credits": {"balance": "0", "hasCredits": False}, "planType": "plus"}
+    headline, _ = agent_usage.agent_menu_rows("codex", codex, now=now)
+    assert headline == "5h 10% (1h 0m) · 7d 44% (3d 0h)"

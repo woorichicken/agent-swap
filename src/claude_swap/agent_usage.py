@@ -79,7 +79,24 @@ def _window(value: object) -> dict | None:
         raise ValueError("malformed usedPercent")
     if reset is not None and (not _number(reset) or reset < 0):
         raise ValueError("malformed resetsAt")
-    return {"usedPercent": percent, "resetsAt": reset}
+    window = {"usedPercent": percent, "resetsAt": reset}
+    minutes = value.get("windowDurationMins")
+    if _number(minutes) and minutes > 0:
+        window["windowMinutes"] = minutes
+    return window
+
+
+MINUTES_PER_HOUR = 60
+MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
+
+
+def _codex_window_label(window: dict, fallback: str) -> str:
+    minutes = window.get("windowMinutes")
+    if not _number(minutes):
+        return fallback
+    if minutes % MINUTES_PER_DAY == 0:
+        return f"{int(minutes // MINUTES_PER_DAY)}d"
+    return f"{round(minutes / MINUTES_PER_HOUR)}h"
 
 
 def _codex_limits(result: object) -> dict:
@@ -1119,11 +1136,17 @@ def agent_menu_rows(
         current_now = time.time() if now is None else now
         headline_parts = []
         window_details = []
-        for key, label in (("primary", "5h"), ("secondary", "weekly")):
+        knows_lengths = any(
+            isinstance(reading[key], dict) and "windowMinutes" in reading[key]
+            for key in ("primary", "secondary")
+        )
+        for key, fallback in (("primary", "5h"), ("secondary", "weekly")):
             window = reading[key]
             if window is None:
-                headline_parts.append(f"{label} n/a")
+                if not knows_lengths:
+                    headline_parts.append(f"{fallback} n/a")
                 continue
+            label = _codex_window_label(window, fallback)
             headline_parts.append(_headline_window(f"{label} {window['usedPercent']:g}%", window, current_now))
             window_details.append(_agy_window_detail(label, window, current_now, tz=tz))
 

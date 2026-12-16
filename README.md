@@ -228,8 +228,9 @@ These queries only read local/usage state; they never switch Codex, Muse, Antigr
 or BytePlus accounts (`aswap codex switch` is the only command that changes the Codex login).
 
 `aswap list --json` adds an `otherAgents` object keyed by `codex` and, when
-installed, `muse`, `antigravity`, and `byteplus`. Codex includes `primary` / `secondary` (`usedPercent` and
-`resetsAt` in Unix seconds), `credits`, and `planType`; Muse includes `allowance`
+installed, `muse`, `antigravity`, and `byteplus`. Codex includes `primary` / `secondary` (`usedPercent`,
+`resetsAt` in Unix seconds, and `windowMinutes` when Codex reports the window's length, which also
+names the window in the row: a Pro login's 7-day primary shows as `7d`), `credits`, and `planType`; Muse includes `allowance`
 and `reason`; Antigravity includes `loggedIn`, masked `account`, `plan`,
 `conversations` (`recent7d` / `total`), `quota` (`fetchedAt`, `plan`, per-group
 `fiveHour` / `weekly` with `remainingPercent`, `usedPercent`, `resetsIn`, `resetsAt`),
