@@ -3889,7 +3889,7 @@ class ClaudeAccountSwitcher:
 
         identity = self._get_current_identity_triple()
         if identity is None:
-            raise ConfigError("No active Claude account found. Please log in first.")
+            raise ConfigError("No active Claude account found. Log in first: run claude, type /login, then run cswap add.")
         current_email, current_org_uuid, current_account_uuid = identity
 
         # When no slot specified and account already exists, refresh credentials in place
@@ -6187,7 +6187,7 @@ class ClaudeAccountSwitcher:
         identity = self._get_current_account()
 
         if identity is None:
-            print(dimmed("No active Claude account found. Please log in first."))
+            print(dimmed("No active Claude account found. Log in first: run claude, type /login, then run cswap add."))
             return
         current_email, _ = identity
 

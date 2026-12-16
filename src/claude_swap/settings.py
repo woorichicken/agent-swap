@@ -199,7 +199,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec(
             "updates", "check", "check", "bool",
-            help="Check PyPI once a day and print a hint when a newer release exists",
+            help="Off in this fork: agent-swap is not on PyPI, so nothing is checked",
         ),
         SettingSpec(
             "usage", "headerProbe", "header_probe", "bool",

@@ -273,6 +273,16 @@ cswap auto --strategy priority-consume-first   # your own tiers first, then soon
 - An account whose refresh token has died is quarantined and reported until you either log in with it and re-run `cswap add --slot N`, or replace its stored credentials from a known-good export — a plain `cswap import backup.cswap` replaces dead-token slots on its own (`--force` is still required to replace other existing accounts; note a stale export can carry an already-superseded token). API-key accounts are never rotated onto unless you pass `--include-api-key-accounts`.
 - To hold an account out of rotation yourself — a work account you don't want touched, one you're resting — run `cswap disable <num|email>`; `cswap enable <num|email>` puts it back. Disabled accounts are skipped by auto-switch, bare `cswap switch`, and the `best` / `next-available` strategies, but stay fully managed and remain a valid explicit `cswap switch <num|email>` target. They show a `(disabled)` marker in `cswap list`, in the [TUI](#interactive-dashboard-tui), and in the [menu bar](#menu-bar-macos) — both of which also let you toggle the state in place (TUI: menu → *Disable / enable account…*; menu bar: *Disable / enable account*).
 - **Per-account threshold.** `cswap threshold <num|email> <pct>` gives one account its own switch-away line (50–99.9) in place of the global one: auto-switch leaves that account when *its* line is reached and prefers candidates still under *theirs*, with ranking and the hysteresis margin counting room under each account's own line rather than raw headroom. Like the global threshold it is a switch-away line, not a hard cap — with nothing under its line, or the active account at its limit, it still lands somewhere rather than stall (`priority-consume-first` is the exception: it holds, see below). With a weekly line set, the override applies to the 5-hour window only. Accounts without one keep the global threshold. `cswap threshold` alone lists the default and every override, `--unset` clears one, and the [TUI](#interactive-dashboard-tui) shows a `th 85%` badge.
+- **Which strategy.** Weekly quota that is still unused when its window resets is gone. Two
+  accounts, one with 3 days left at 50% used and one with 7 days left at 0%: `best` stays on
+  whichever is active until the line, so the 3-day one can reset with half its week unspent;
+  `consume-first` and `priority-consume-first` move to the 3-day account first and come back to
+  the 7-day one after. With a work or shared account you only want as a fallback, give your own
+  accounts a tier (`cswap priority 2 100`, `cswap priority 3 100`) and use
+  `priority-consume-first`: your accounts are used soonest-reset first, the fallback only when
+  they are all at their lines, and it moves back as soon as one of yours has room again.
+  `consume-first` has no such order and can spend the fallback first if its week resets sooner.
+  The strategy is also in the menu bar under Claude auto-switch › Strategy.
 - **Account priority tiers.** `cswap priority <num|email> <tier>` ranks an account for the `priority-consume-first` strategy: higher tiers are used first, accounts without one are tier 0 (valid tiers are 0–1000), and within a tier the account whose weekly window resets soonest goes first. It moves back to a higher tier as soon as that account is usable again (after the cooldown), and it never lands on an account at or over its switch lines — when nothing qualifies, even at the limit, it holds and keeps polling instead of relaxing them. Tiers alone change nothing; `best`, `weekly-first`, `consume-first`, and manual switching ignore them. It uses neither the hysteresis margin nor the exhausted slow cadence described above: equal tiers and reset times keep the active account, and a blocked state keeps polling at the normal interval. `cswap priority` lists every account's tier and `--unset` clears one.
 - By default only the account-wide 5h/7d windows drive switching. If you work on one model and hit its **weekly per-model limit** first (e.g. Fable), add `--model Fable` (or `cswap config set autoswitch.model Fable`) to fold that model's window into the decision, so it switches off an account whose model quota is spent even while its 5h/7d windows still have room.
   - **Model names** are Anthropic's own per-model `display_name`s, matched case-insensitively. The exact strings for your accounts are the per-model rows in `cswap list` (e.g. a line reading `Fable: 100%`).
@@ -566,8 +576,9 @@ their 5h/7d utilization (and Fable's weekly window) from the rate-limit headers 
 a 1-output-token Haiku request instead, sent at the normal poll cadence. Each
 probe is a real (tiny) request on that account's subscription, which is why it is
 off by default. Other per-model windows and extra-usage spend are not in those
-headers. A reading missing the 5h or 7d window (or a window `autoswitch.model`
-names) is shown but not used for auto-switching, and a probe the server rejects
+headers. A reading missing the 7d window (or a window `autoswitch.model` names) is
+shown but not used for auto-switching (plans without a 5-hour window send no 5h
+header, so 7d alone is enough), and a probe the server rejects
 for quota marks the account as at its limit, with no further probe, until the
 refusal's `Retry-After` passes. `cswap list` shows that as
 `limit: reached · usage checks paused until 13:00`, and the menu bar and dashboard as
