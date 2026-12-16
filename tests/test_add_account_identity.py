@@ -9,7 +9,7 @@ from the keychain/file store, and nothing asks whether the two agree.
 
 The damage is silent and durable: the slot is LABELLED one account and CONTAINS the
 other account, so every later switch to that slot logs the wrong user in,
-and `cswap --status` shows a name that is not whose token is stored.
+and `cswap status` shows a name that is not whose token is stored.
 
 `oauth.fetch_oauth_profile` already answers exactly this question ("whose
 token is this") and is used by the autoswitch identity oracle. add_account
@@ -644,7 +644,7 @@ def test_the_refresh_in_place_path_also_refuses_a_login_in_the_window(
     """C1: the recheck must cover BOTH write paths, not just the create one.
 
     `slot=None` on an already-registered account is the branch the menu bar,
-    the TUI and a bare `cswap --add-account` all take -- the dominant one. It
+    the TUI and a bare `cswap add` all take -- the dominant one. It
     reads `.claude.json` a second time for the blob it stores, and a later
     switch installs that blob's `oauthAccount` as the identity. So a `/login`
     in the guard's window puts account B's identity on slot A's credential:

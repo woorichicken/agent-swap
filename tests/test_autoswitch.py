@@ -7424,3 +7424,18 @@ class TestHeaderProbeReadings:
         })
         assert outcome is TickOutcome.SWITCHED
         assert h.active_number() == 3
+
+
+def test_all_exhausted_human_reads_local_clock_not_utc_iso():
+    from claude_swap.autoswitch import AllExhaustedEvent
+
+    text = AllExhaustedEvent(earliest_reset_at="2099-01-01T04:00:00Z").human()
+    assert "2099-01-01T04:00:00Z" not in text
+    assert text.startswith("all accounts exhausted; the first frees up at ")
+
+
+def test_all_exhausted_human_keeps_an_unparseable_stamp():
+    from claude_swap.autoswitch import AllExhaustedEvent
+
+    text = AllExhaustedEvent(earliest_reset_at="not-a-time").human()
+    assert text == "all accounts exhausted; earliest reset not-a-time"

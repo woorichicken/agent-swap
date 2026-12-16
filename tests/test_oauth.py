@@ -844,7 +844,7 @@ class TestFetchUsageForAccount:
 
     def test_persist_failure_logs_warning_with_recovery_hint(self, caplog, capsys):
         """If the persist callback raises, _persist logs at WARNING level with
-        a recovery hint (re-run `cswap --add-account`), not debug, AND prints
+        a recovery hint (re-run `cswap add`), not debug, AND prints
         a user-visible warning to stderr, so a ``--json`` payload on stdout
         stays one parseable object.
         """
@@ -863,14 +863,14 @@ class TestFetchUsageForAccount:
         assert len(warning_records) == 1
         msg = warning_records[0].getMessage()
         assert "failed to persist" in msg
-        assert "cswap --add-account" in msg
+        assert "cswap add" in msg
         assert "1" in msg
         assert "test@example.com" in msg
 
         # Also verify the user-visible printed warning, and that stdout stays clean
         captured = capsys.readouterr()
         assert "failed to save refreshed token" in captured.err
-        assert "cswap --add-account" in captured.err
+        assert "cswap add" in captured.err
         assert captured.out == ""
 
 

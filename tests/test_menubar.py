@@ -712,3 +712,15 @@ def test_agent_icon_downloads_once_when_no_app(tmp_path, monkeypatch):
     # BytePlus has no desktop app either; its site root favicon is an empty 204, so it uses the CDN PNG
     assert menubar.agent_icon_path("byteplus", tmp_path / "icons").endswith("byteplus.png")
     assert fetched[-1].startswith("https://sf-bpcms.bytepluscdn.com/") and fetched[-1].endswith("favicon.png")
+
+
+def test_switch_notification_names_the_alias_and_the_reason():
+    body = menubar.switch_notification(
+        "consume-first", {"number": 1, "email": "w@example.com"}, {"1": "work"})
+    assert body == "Now on 1 work — its weekly quota resets sooner."
+
+
+def test_switch_notification_falls_back_to_email_and_raw_trigger():
+    body = menubar.switch_notification(
+        "something-new", {"number": 3, "email": "s@example.com"}, {})
+    assert body == "Now on 3 s@example.com — something-new."

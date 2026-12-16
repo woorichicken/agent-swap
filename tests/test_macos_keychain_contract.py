@@ -379,7 +379,7 @@ class TestOurOwnFileModeIsNotAKeychainFailure:
             state B   degraded=False  sentinel='no credentials'
 
         `degraded=False` disarms `_refuse_degraded_capture`, and the sentinel
-        sends the user to `cswap --add-account`, the one remedy that cannot
+        sends the user to `cswap add`, the one remedy that cannot
         work while the real credential sits unread in the Keychain. The pin's
         best-effort `_delete_active_keychain_entry()` also failed, so a
         residual survives and Claude Code reads Keychain-first — our file is

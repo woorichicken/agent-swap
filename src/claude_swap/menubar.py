@@ -1,4 +1,4 @@
-"""macOS menu bar app for claude-swap (``cswap --menubar``).
+"""macOS menu bar app for claude-swap (``cswap menubar``).
 
 A thin GUI shell over ``ClaudeAccountSwitcher`` and the core auto-switch engine
 (``claude_swap.autoswitch``) — it never re-implements account, usage, or
@@ -486,6 +486,25 @@ def format_title(
     return f"{ICON} " + " · ".join(segments)
 
 
+SWITCH_REASONS = {
+    "proactive": "the last one reached its switch line",
+    "at-limit": "the last one hit its limit",
+    "failover": "the last one's usage could not be read",
+    "consume-first": "its weekly quota resets sooner",
+    "priority": "it is in a higher priority tier",
+}
+
+
+def switch_notification(trigger: str, to_ref: dict | None, aliases: dict[str, str]) -> str:
+    """Body of the auto-switch notification: where it went and why, in words."""
+    reason = SWITCH_REASONS.get(trigger, trigger)
+    if not to_ref:
+        return f"Switched — {reason}."
+    num = str(to_ref.get("number"))
+    name = aliases.get(num) or to_ref.get("email") or "?"
+    return f"Now on {num} {name} — {reason}."
+
+
 def format_usage_log(email: str, usage: dict | str | None) -> str | None:
     """A log line of an account's session (5h) and weekly (7d) limits.
 
@@ -668,7 +687,7 @@ def framework_build_warning(
 
 
 def run(switcher) -> int:
-    """Entry point for ``cswap --menubar``. Blocks until the user quits."""
+    """Entry point for ``cswap menubar``. Blocks until the user quits."""
     try:
         import rumps  # lazy: optional dependency, imported only when launching
         import AppKit  # ships with rumps (pyobjc-framework-Cocoa), never fails alone
@@ -962,7 +981,10 @@ def run(switcher) -> int:
                 rumps.notification("agent-swap", "Codex auto-switch", note)
             for ev in events:
                 if ev.kind == "switch" and not getattr(ev, "dry_run", False):
-                    rumps.notification("agent-swap", "Auto-switched account", ev.human())
+                    aliases = {num: alias for num, alias, _ in self.switcher.list_aliases()}
+                    rumps.notification(
+                        "agent-swap", "Auto-switched account",
+                        switch_notification(ev.trigger, ev.to_ref, aliases))
                     self.refresh_async()  # reflect the switch promptly
                 elif ev.kind == "account-quarantined":
                     rumps.notification("agent-swap", "Account quarantined", ev.human())
@@ -1370,7 +1392,7 @@ def run(switcher) -> int:
                     title="agent-swap",
                     message="Couldn't read the active credential. If the menu bar is running "
                             "as a background/login agent, macOS blocks its Keychain access — "
-                            "quit and relaunch it from a Terminal with: cswap --menubar",
+                            "quit and relaunch it from a Terminal with: cswap menubar",
                 )
                 return
             except ClaudeSwitchError as e:

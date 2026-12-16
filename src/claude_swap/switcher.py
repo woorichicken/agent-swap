@@ -3780,7 +3780,7 @@ class ClaudeAccountSwitcher:
         )
         raise ConfigError(
             f"Email '{identifier}' is ambiguous — matches accounts: {details}. "
-            f"Use account number instead (e.g., cswap --switch-to 1)."
+            f"Use account number instead (e.g., cswap switch 1)."
         )
 
     def _get_sequence_data_migrated(self) -> dict | None:
@@ -5729,7 +5729,7 @@ class ClaudeAccountSwitcher:
         against the current one and only recommends a switch it can *prove*
         lands on strictly more headroom — never onto an account worse than (or
         merely unverifiable against) where the user already is. When a switch
-        can't be proven beneficial, it stays put; bare ``cswap --switch``
+        can't be proven beneficial, it stays put; bare ``cswap switch``
         remains the way to force a plain rotation. ``models`` folds the named
         per-model weekly windows into every headroom comparison (see
         ``oauth.account_headroom``). Returns ``(target, note)``:
@@ -6196,7 +6196,7 @@ class ClaudeAccountSwitcher:
             f"({current_email}) to managed list? [Y/n] "
         )
         if response.lower() == "n":
-            print(dimmed("Setup cancelled. You can run 'cswap --add-account' later."))
+            print(dimmed("Setup cancelled. You can run 'cswap add' later."))
             return
 
         self.add_account()
@@ -6285,7 +6285,7 @@ class ClaudeAccountSwitcher:
 
         ``"best"`` only switches when it can prove another account has more
         remaining quota; if usage can't be fetched or no candidate is provably
-        better, it stays put (run a plain ``cswap --switch`` to rotate anyway).
+        better, it stays put (run a plain ``cswap switch`` to rotate anyway).
         ``"next-available"`` rotates and skips accounts at their limit, falling
         back to plain rotation when usage is unavailable. Both apply only to the
         normal path (a live Claude login present); the fresh-machine path (no
@@ -6311,7 +6311,7 @@ class ClaudeAccountSwitcher:
         self._get_sequence_data_migrated()
 
         # Fresh-machine path: no live Claude session, but we have managed accounts
-        # (e.g. right after cswap --import). Activate the recorded
+        # (e.g. right after cswap import). Activate the recorded
         # activeAccountNumber, or fall back to the first slot in sequence.
         # With no live state to capture, the target must have valid backups —
         # walk the sequence if the preferred target is broken.
@@ -6333,7 +6333,7 @@ class ClaudeAccountSwitcher:
                     reason = "(no stored credentials/config)"
                     console_reason = (
                         "(no stored credentials/config, re-add with "
-                        f"cswap --add-account --slot {target})"
+                        f"cswap add --slot {target})"
                     )
                 if json_output:
                     warnings.append(f"Skipped Account-{target} {reason}")
@@ -6356,7 +6356,7 @@ class ClaudeAccountSwitcher:
                         )
                     raise ConfigError(
                         "No managed accounts have valid stored credentials/config. "
-                        "Re-add a slot with: cswap --add-account --slot <number>"
+                        "Re-add a slot with: cswap add --slot <number>"
                     )
                 target = fallback
             op = self._perform_switch(target, emit_output=not json_output)
@@ -6378,7 +6378,7 @@ class ClaudeAccountSwitcher:
                     reason="unmanaged-account",
                     from_ref=ref,
                     to_ref=ref,
-                    message="Active account is not managed; run cswap --add-account",
+                    message="Active account is not managed; run cswap add",
                 )
             print(f"{accent('Notice:')} Active account '{current_email}' was not managed.")
             self.add_account()
@@ -6417,7 +6417,7 @@ class ClaudeAccountSwitcher:
 
         # Usage-aware "jump to most headroom". Only switches when another
         # account is provably better; otherwise stays put (never moves onto a
-        # worse or unverifiable account). Bare `cswap --switch` rotates anyway.
+        # worse or unverifiable account). Bare `cswap switch` rotates anyway.
         if strategy == "best":
             best_usage = self._usage_by_account()
             self._warn_inert_models(best_usage, models, json_output, warnings)
@@ -6442,7 +6442,7 @@ class ClaudeAccountSwitcher:
                     )
                 print(dimmed(
                     f"Current account usage is unavailable — staying on "
-                    f"Account-{current_num}. Run cswap --switch to rotate."
+                    f"Account-{current_num}. Run cswap switch to rotate."
                 ))
                 return None
             if note == "no-comparison":
@@ -6457,7 +6457,7 @@ class ClaudeAccountSwitcher:
                     )
                 print(dimmed(
                     f"No other account has usage data to compare — staying on "
-                    f"Account-{current_num}. Run cswap --switch to rotate."
+                    f"Account-{current_num}. Run cswap switch to rotate."
                 ))
                 return None
             if note == "incomplete-comparison":
@@ -6552,7 +6552,7 @@ class ClaudeAccountSwitcher:
                     print(
                         f"{accent('Skipping')} Account-{candidate} "
                         f"(no stored credentials/config, re-add with "
-                        f"cswap --add-account --slot {candidate})"
+                        f"cswap add --slot {candidate})"
                     )
                 continue
             if strategy == "next-available":
@@ -6612,7 +6612,7 @@ class ClaudeAccountSwitcher:
                 )
             print(dimmed(
                 "No other accounts have valid stored credentials/config.\n"
-                "Re-add a skipped slot with: cswap --add-account --slot <number>"
+                "Re-add a skipped slot with: cswap add --slot <number>"
             ))
             return None
 
@@ -6741,7 +6741,7 @@ class ClaudeAccountSwitcher:
                         print(dimmed(
                             "To rewrite the live login from the stored backup "
                             "(e.g. after --import), run: "
-                            f"cswap --switch-to {target_account} --force"
+                            f"cswap switch {target_account} --force"
                         ))
                         return None
                     return self._switch_noop(
@@ -7083,7 +7083,7 @@ class ClaudeAccountSwitcher:
         direct-activation branch (fresh machine, post-import, --force) and
         the normal branch (every ordinary switch on a working install) — and
         only the first carried the unreadable check. The normal branch sent
-        every ordinary `cswap switch` to "Re-add with: cswap --add-account",
+        every ordinary `cswap switch` to "Re-add with: cswap add",
         which burns the stored grant of a slot whose backup is merely behind
         a locked Keychain. `session.py`'s `_bootstrap` carried a third copy.
         """
@@ -7103,7 +7103,7 @@ class ClaudeAccountSwitcher:
             )
         raise SwitchError(
             f"Account-{account_num} has no stored credentials. "
-            f"Re-add with: cswap --add-account --slot {account_num}"
+            f"Re-add with: cswap add --slot {account_num}"
         )
 
     def _refuse_session_shell(self) -> None:
@@ -7300,7 +7300,7 @@ class ClaudeAccountSwitcher:
                 if not target_config:
                     raise SwitchError(
                         f"Account-{target_account} has no stored config backup. "
-                        f"Re-add with: cswap --add-account --slot {target_account}"
+                        f"Re-add with: cswap add --slot {target_account}"
                     )
                 try:
                     target_config_data = json.loads(target_config)
@@ -7647,7 +7647,7 @@ class ClaudeAccountSwitcher:
                 if not target_config:
                     raise SwitchError(
                         f"Account-{target_account} has no stored config backup. "
-                        f"Re-add with: cswap --add-account --slot {target_account}"
+                        f"Re-add with: cswap add --slot {target_account}"
                     )
 
                 # Step 3: Activate target account - credentials
@@ -7724,7 +7724,7 @@ class ClaudeAccountSwitcher:
                 self.list_accounts()
             except Exception as e:
                 self._logger.warning(f"Post-switch usage display failed: {e!r}")
-                print(dimmed("  (usage display unavailable — run `cswap --list` to retry)"))
+                print(dimmed("  (usage display unavailable — run `cswap list` to retry)"))
             print()
             self._print_switch_followup()
             print()
