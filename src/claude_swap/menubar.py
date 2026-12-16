@@ -867,14 +867,17 @@ def run(switcher) -> int:
         def _codex_auto_switch(self):
             """Move Codex to another saved login once the live one hits the Claude threshold."""
             from claude_swap import codex_accounts
+            threshold = self._threshold()
+            if threshold <= 0:
+                return
             try:
-                slot = codex_accounts.auto_switch(self._threshold(), self._codex_account_usage)
+                slot = codex_accounts.auto_switch(threshold, self._codex_account_usage)
             except (OSError, codex_accounts.CodexAccountError) as e:
                 self.switcher._logger.warning("codex auto-switch failed: %s", e)
                 return
             if slot is None:
                 self._note_codex_stuck(codex_accounts.live_at_threshold(
-                    self._codex_account_usage, self._threshold()))
+                    self._codex_account_usage, threshold))
                 return
             self._codex_stuck_noted = False
             message = (f"Now {codex_accounts.mask_email(slot.identity.email)}. "
