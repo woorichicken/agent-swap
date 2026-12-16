@@ -36,7 +36,22 @@ from claude_swap.switcher import SENTINEL_NOTES
 
 ICON = "⇄"
 REFRESH_CHOICES: tuple[int, ...] = (30, 60, 300)
-AUTO_THRESHOLD_CHOICES: tuple[int, ...] = (80, 90, 95, 98)
+AUTO_THRESHOLD_CHOICES: tuple[int, ...] = (80, 90, 95, 98, 99)
+
+STRATEGY_LABELS: dict[str, str] = {
+    "best": "Most room left (best)",
+    "weekly-first": "At the line, onto the soonest reset (weekly-first)",
+    "consume-first": "Soonest weekly reset first (consume-first)",
+    "priority-consume-first": "Your tiers, then soonest reset (priority-consume-first)",
+}
+
+
+def threshold_choices(current: float | None) -> list[float]:
+    """The menu's switch-at lines, with the configured one always among them."""
+    choices = set(AUTO_THRESHOLD_CHOICES)
+    if current:
+        choices.add(int(current) if float(current).is_integer() else float(current))
+    return sorted(choices)
 TITLE_PCT_CHOICES: tuple[str, ...] = ("off", "5h", "7d", "both")
 SWITCH_HISTORY_LIMIT = 10
 NOTIFICATION_BUNDLE_ID = "com.claude-swap.menubar"
@@ -996,12 +1011,18 @@ def run(switcher) -> int:
                     # menu-bar user with a silently inert filter.
                     rumps.notification("agent-swap", "Configuration warning", ev.human())
 
-        def _threshold(self) -> int:
+        def _threshold(self) -> float:
             """Current auto-switch threshold from core settings (for the menu)."""
             try:
-                return int(load_settings(self.switcher.backup_dir).threshold)
+                return float(load_settings(self.switcher.backup_dir).threshold)
             except Exception:
-                return 0
+                return 0.0
+
+        def _strategy(self) -> str:
+            try:
+                return load_settings(self.switcher.backup_dir).strategy
+            except Exception:
+                return ""
 
         # ---- menu construction -----------------------------------------------
         def rebuild_menu(self):
@@ -1186,7 +1207,7 @@ def run(switcher) -> int:
                 menu.add(rumps.MenuItem("No managed accounts", callback=None))
             for num, email, _is_active, _display, _last_good, alias, _disabled, _fetched_at in accounts:
                 label = f"{num}  {alias}  ({email})" if alias else f"{num}  {email}"
-                menu.add(rumps.MenuItem(label, callback=self._make_remove(num)))
+                menu.add(rumps.MenuItem(label, callback=self._make_remove(num, label.strip())))
             return menu
 
         def _disable_menu(self, rumps):
@@ -1270,14 +1291,22 @@ def run(switcher) -> int:
             auto.add(auto_item)
             auto.add(None)
             current = self._threshold()
-            for pct in AUTO_THRESHOLD_CHOICES:
-                ch = rumps.MenuItem(f"Switch at {pct}%", callback=self._make_threshold(pct))
+            for pct in threshold_choices(current):
+                ch = rumps.MenuItem(f"Switch at {pct:g}%", callback=self._make_threshold(pct))
                 ch.state = 1 if current == pct else 0
                 auto.add(ch)
+            auto.add(None)
+            strategy_menu = rumps.MenuItem("Strategy")
+            strategy = self._strategy()
+            for name, label in STRATEGY_LABELS.items():
+                ch = rumps.MenuItem(label, callback=self._make_strategy(name))
+                ch.state = 1 if strategy == name else 0
+                strategy_menu.add(ch)
+            auto.add(strategy_menu)
             menu.add(auto)
 
             codex_auto = rumps.MenuItem(
-                f"Codex auto-switch (at {current}%)", callback=self.on_toggle_codex_autoswitch)
+                f"Codex auto-switch (at {current:g}%)", callback=self.on_toggle_codex_autoswitch)
             codex_auto.state = 1 if self.settings.codex_auto_switch_enabled else 0
             menu.add(codex_auto)
 
@@ -1318,11 +1347,11 @@ def run(switcher) -> int:
                     self.refresh_async()
             return cb
 
-        def _make_remove(self, num):
+        def _make_remove(self, num, label=None):
             def cb(_sender):
                 if rumps.alert(
                     title="Remove account",
-                    message=f"Remove account {num}?",
+                    message=f"Remove account {label or num}?",
                     ok="Remove",
                     cancel="Cancel",
                 ) == 1:  # 1 == OK
@@ -1454,6 +1483,17 @@ def run(switcher) -> int:
             self._save_and_rebuild()
             if self.settings.codex_auto_switch_enabled:
                 self.refresh_async(full=True)
+
+        def _make_strategy(self, name):
+            def cb(_sender):
+                try:
+                    set_setting(self.switcher.backup_dir, "autoswitch.strategy", name)
+                except Exception as e:
+                    rumps.alert(title="agent-swap", message=f"Couldn't set strategy: {e}")
+                    return
+                self._restart_engine()
+                self.rebuild_menu()
+            return cb
 
         def _make_threshold(self, pct):
             def cb(_sender):

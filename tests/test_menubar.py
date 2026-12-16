@@ -724,3 +724,16 @@ def test_switch_notification_falls_back_to_email_and_raw_trigger():
     body = menubar.switch_notification(
         "something-new", {"number": 3, "email": "s@example.com"}, {})
     assert body == "Now on 3 s@example.com — something-new."
+
+
+def test_threshold_choices_always_offer_the_configured_line():
+    assert menubar.threshold_choices(99.0) == [80, 90, 95, 98, 99]
+    assert menubar.threshold_choices(85.0) == [80, 85, 90, 95, 98, 99]
+    assert menubar.threshold_choices(99.5) == [80, 90, 95, 98, 99, 99.5]
+    assert menubar.threshold_choices(0.0) == [80, 90, 95, 98, 99]
+
+
+def test_strategy_menu_covers_every_setting_choice():
+    from claude_swap.settings import AUTOSWITCH_STRATEGIES
+
+    assert tuple(menubar.STRATEGY_LABELS) == AUTOSWITCH_STRATEGIES
