@@ -11,10 +11,10 @@ made behind our back is never filed under the wrong account.
 from __future__ import annotations
 
 import base64
-import fcntl
 import json
 import os
 import re
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -23,6 +23,27 @@ from typing import Iterator
 
 from claude_swap import paths
 from claude_swap.fsutil import atomic_write_bytes
+
+if sys.platform == "win32":
+    import msvcrt
+
+    _LOCK_HELD = PermissionError
+
+    def _try_lock(fd: int) -> None:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+    def _unlock(fd: int) -> None:
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    _LOCK_HELD = BlockingIOError
+
+    def _try_lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 AUTH_FILENAME = "auth.json"
 AUTH_LOCK_FILENAME = "auth.json.lock"
@@ -127,15 +148,19 @@ def _auth_lock() -> Iterator[None]:
     try:
         for _ in range(LOCK_ATTEMPTS):
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _try_lock(fd)
                 break
-            except BlockingIOError:
+            except _LOCK_HELD:
                 time.sleep(LOCK_RETRY_SECONDS)
+            except OSError as exc:
+                raise CodexAccountError(f"cannot lock {lock_path}: {exc.strerror}") from exc
         else:
             raise CodexAccountError(f"{lock_path} is held by another process; try again")
-        yield
+        try:
+            yield
+        finally:
+            _unlock(fd)
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
 
 
