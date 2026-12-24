@@ -605,17 +605,9 @@ class SessionManager:
             # for the account that is already the active default login —
             # two copies of one account can drift if the server rotates the
             # refresh token.
-            current = self.switcher._get_current_account()
-            if current is not None and current == (email, org_uuid):
+            if self.switcher._get_current_account() == (email, org_uuid):
                 if require_session:
-                    raise SessionError(
-                        f"Account-{account_num} ({email}) is the active default "
-                        "login, so this launch would run plain claude on the "
-                        "default login rather than in a session profile (a "
-                        "second copy of the active credential would drift). "
-                        "Switch the default login to another account first, "
-                        "or run `claude` directly."
-                    )
+                    self._refuse_default_login(account_num, email)
                 print(
                     dimmed(
                         f"Account-{account_num} ({email}) is already the active "
@@ -635,6 +627,14 @@ class SessionManager:
             identifier, share, share_history
         )
 
+        if require_session and not config_dir_preset:
+            # A switch may have landed since the check above; under the lock
+            # none can be half way through.
+            with FileLock(self.switcher.lock_file, timeout=_BOOTSTRAP_LOCK_TIMEOUT):
+                current = self.switcher._get_current_account()
+            if current == (email, org_uuid):
+                self._refuse_default_login(account_num, email)
+
         print(
             f"{accent('Launching')} Account-{account_num} ({email}) "
             f"{muted('[session mode]')}"
@@ -644,6 +644,17 @@ class SessionManager:
         }
         env["CLAUDE_CONFIG_DIR"] = str(session_dir)
         self._exec(claude_bin, claude_args, env=env)
+
+    @staticmethod
+    def _refuse_default_login(account_num: str, email: str) -> NoReturn:
+        raise SessionError(
+            f"Account-{account_num} ({email}) is the active default "
+            "login, so this launch would run plain claude on the "
+            "default login rather than in a session profile (a "
+            "second copy of the active credential would drift). "
+            "Switch the default login to another account first, "
+            "or run `claude` directly."
+        )
 
     def exec_default(self, claude_args: list[str]) -> NoReturn:
         """Launch plain Claude Code with the current default login.

@@ -3201,3 +3201,82 @@ class TestLiveProfileIsNeverRebuilt:
         session_dir, _, _ = manager.setup_session(ACCOUNT_NUM, share=False)
 
         assert (session_dir / ".credentials.json").read_text() == ROTATED_CREDS
+
+
+class TestRequireSessionDuringASwitch:
+    """`--require-session` promises a login no switch has made the default one."""
+
+    @staticmethod
+    def _make_default(email: str, org_uuid: str) -> None:
+        get_global_config_path().write_text(
+            json.dumps(
+                {"oauthAccount": {"emailAddress": email, "organizationUuid": org_uuid}}
+            )
+        )
+
+    def test_switch_landing_during_the_refresh_is_refused(
+        self, manager, capture_exec, auth_status_tracks_seed, monkeypatch
+    ):
+        self._make_default(OTHER_EMAIL, "org-uuid-1")
+
+        def gate_while_switch_lands(switcher, num, email, snapshot):
+            self._make_default(ACCOUNT_EMAIL, ORG_UUID)
+            return oauth.RefreshOutcome(ROTATED_CREDS, None)
+
+        monkeypatch.setattr(
+            ClaudeAccountSwitcher, "consume_backup_grant", gate_while_switch_lands
+        )
+
+        with pytest.raises(SessionError, match="active default login"):
+            manager.run(ACCOUNT_NUM, [], share=False, require_session=True)
+
+    def test_switch_landing_during_the_reuse_check_is_refused(
+        self, manager, capture_exec, auth_status_tracks_seed, refresh_rotates,
+        monkeypatch,
+    ):
+        self._make_default(OTHER_EMAIL, "org-uuid-1")
+        manager.setup_session(ACCOUNT_NUM, share=False)
+
+        def valid_while_switch_lands(*args):
+            self._make_default(ACCOUNT_EMAIL, ORG_UUID)
+            return "valid"
+
+        monkeypatch.setattr(
+            SessionManager, "_session_validity", valid_while_switch_lands
+        )
+
+        with pytest.raises(SessionError, match="active default login"):
+            manager.run(ACCOUNT_NUM, [], share=False, require_session=True)
+
+    def test_switch_still_holding_the_lock_is_waited_for(
+        self, manager, capture_exec, auth_status_tracks_seed, refresh_rotates,
+        monkeypatch,
+    ):
+        self._make_default(OTHER_EMAIL, "org-uuid-1")
+        manager.setup_session(ACCOUNT_NUM, share=False)
+
+        class SwitchFinishesFirst(session_mod.FileLock):
+            def acquire(lock, timeout=None):
+                self._make_default(ACCOUNT_EMAIL, ORG_UUID)
+                return super().acquire(timeout)
+
+        monkeypatch.setattr(session_mod, "FileLock", SwitchFinishesFirst)
+
+        with pytest.raises(SessionError, match="active default login"):
+            manager.run(ACCOUNT_NUM, [], share=False, require_session=True)
+
+    def test_control_a_switch_to_another_account_still_launches(
+        self, manager, capture_exec, auth_status_tracks_seed, monkeypatch
+    ):
+        self._make_default(OTHER_EMAIL, "org-uuid-1")
+
+        def gate_while_switch_lands(switcher, num, email, snapshot):
+            self._make_default("account3@example.com", "org-uuid-3")
+            return oauth.RefreshOutcome(ROTATED_CREDS, None)
+
+        monkeypatch.setattr(
+            ClaudeAccountSwitcher, "consume_backup_grant", gate_while_switch_lands
+        )
+
+        with pytest.raises(_ExecCalled):
+            manager.run(ACCOUNT_NUM, [], share=False, require_session=True)
