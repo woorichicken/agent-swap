@@ -966,13 +966,17 @@ def run(switcher) -> int:
                 rumps.notification("agent-swap", "Auto-switch failed to start", str(e))
                 return
             self._engine = engine
+            self.switcher._logger.info(
+                "Auto-switch: engine started (threshold %g%%, strategy %s)",
+                engine.settings.threshold, engine.settings.strategy,
+            )
             threading.Thread(target=self._run_engine, args=(engine,), daemon=True).start()
 
         def _run_engine(self, engine):
             try:
                 engine.run_loop()
             except Exception:
-                self.switcher._logger.debug("auto-switch engine crashed", exc_info=True)
+                self.switcher._logger.warning("auto-switch engine crashed", exc_info=True)
 
         def _stop_engine(self):
             if self._engine is not None:
