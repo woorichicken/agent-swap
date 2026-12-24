@@ -766,7 +766,7 @@ def test_byteplus_reads_three_periods_with_tz_aware_resets(executable):
     assert reading["monthly"]["resetsAt"] == datetime.fromisoformat("2027-01-01T23:59:59+08:00").timestamp()
 
 
-def test_byteplus_line_uses_existing_style(executable):
+def test_byteplus_line_uses_existing_style(executable, monkeypatch):
     executable("arkcli", _arkcli_script(f"""
         import json
         print(json.dumps({_BYTEPLUS_SAMPLE!r}), flush=True)
@@ -777,6 +777,7 @@ def test_byteplus_line_uses_existing_style(executable):
     headline, details = agent_usage.agent_menu_rows("byteplus", reading, now=now, tz=kst)
     assert headline == "5h 42% (3h 7m) · weekly 7% (5d 10h) · monthly 4% (31d 9h)"
     assert details[0].startswith("5h 42% (resets ")
+    monkeypatch.setattr(agent_usage.time, "time", lambda: now)
     lines = agent_usage.format_other_agents({"byteplus": reading})
     assert len(lines) == 1
     assert lines[0].startswith("BytePlus · 5h 42%")
