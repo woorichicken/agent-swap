@@ -876,12 +876,14 @@ class ClaudeAccountSwitcher:
         (history is preserved). A LIVE session keeps its own copy untouched — claude
         manages it; pulling credentials out from under a running process would be
         worse than the drift caveat — but gets a stale marker so setup_session
-        re-bootstraps it once it is no longer live.
+        re-bootstraps it once it is no longer live. A record that cannot be read
+        may be a live session, so it gets the marker too.
         """
-        if self._live_session_pids(account_num, email):
-            from claude_swap.session import mark_session_stale
+        from claude_swap.session import mark_session_stale, profile_is_quiescent
 
-            if not mark_session_stale(self._session_dir(account_num, email)):
+        session_dir = self._session_dir(account_num, email)
+        if not profile_is_quiescent(session_dir):
+            if not mark_session_stale(session_dir):
                 self._logger.error(
                     "Account %s's backup credentials changed but its live "
                     "session profile could not be marked stale; it may keep "
@@ -2575,6 +2577,7 @@ class ClaudeAccountSwitcher:
         """Body of ``consume_backup_grant``; caller holds the consume lock."""
         from claude_swap.session import (
             is_session_stale,
+            profile_is_quiescent,
             read_session_credentials,
             session_dir_for,
             session_identity_drifted,
@@ -2657,8 +2660,8 @@ class ClaudeAccountSwitcher:
                     .get("organizationUuid", "")
                     or ""
                 )
-                if not self._live_session_pids(account_num, email):
-                    sdir = session_dir_for(self.backup_dir, account_num, email)
+                sdir = session_dir_for(self.backup_dir, account_num, email)
+                if profile_is_quiescent(sdir):
                     profile = read_session_credentials(sdir)
                     if (
                         profile

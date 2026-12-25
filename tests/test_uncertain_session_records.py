@@ -43,3 +43,25 @@ def test_a_record_readable_in_one_scan_only_refuses(
 
 def _renew_backup(switcher) -> None:
     switcher._write_account_credentials(ACCOUNT_NUM, ACCOUNT_EMAIL, ROTATED_CREDS)
+
+
+def test_unreadable_record_keeps_the_login_and_marks_it_stale(seeded_switcher, profile):
+    make_live(profile)
+    (profile / "sessions" / f"{os.getpid()}.json").write_text("{half")
+
+    _renew_backup(seeded_switcher)
+
+    assert (profile / ".credentials.json").read_text() == "session login"
+    assert session_mod.is_session_stale(profile)
+
+
+@pytest.mark.parametrize("record", [None, {"pid": 2**22 + 1}], ids=["none", "exited"])
+def test_control_an_idle_profile_is_reset(seeded_switcher, profile, record):
+    if record:
+        (profile / "sessions").mkdir()
+        (profile / "sessions" / "1.json").write_text(json.dumps(record))
+
+    _renew_backup(seeded_switcher)
+
+    assert not (profile / ".credentials.json").exists()
+    assert not session_mod.is_session_stale(profile)
