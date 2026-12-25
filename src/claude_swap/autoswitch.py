@@ -673,6 +673,19 @@ def _headroom_by_account(
     }
 
 
+def read_state(path: Path) -> dict:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def quarantined_numbers(state: dict) -> set[str]:
+    quarantine = state.get("quarantine")
+    return set(quarantine) if isinstance(quarantine, dict) else set()
+
+
 class AutoSwitchEngine:
     """Threshold-policy auto-switcher over a :class:`ClaudeAccountSwitcher`.
 
@@ -743,11 +756,7 @@ class AutoSwitchEngine:
         return FileLock(self.state_path.parent / ".autoswitch_state.lock")
 
     def _read_state(self) -> dict:
-        try:
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            return {}
-        return raw if isinstance(raw, dict) else {}
+        return read_state(self.state_path)
 
     def _mutate_state(self, mutator: Callable[[dict], None]) -> dict:
         """Read-modify-write the state file under its lock; returns new state.
@@ -1105,11 +1114,7 @@ class AutoSwitchEngine:
             # Dry-run must not write anything, so recovered quarantines are
             # only released (state mutation) on real ticks.
             state = self._release_recovered_quarantines(state)
-        quarantined = set(
-            state.get("quarantine", {})
-            if isinstance(state.get("quarantine"), dict)
-            else {}
-        )
+        quarantined = quarantined_numbers(state)
 
         current = self.switcher.current_account_number()
         # A tick with no managed active account keeps the current context;

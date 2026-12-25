@@ -24,7 +24,7 @@ from claude_swap.json_output import USAGE_API_KEY, USAGE_TOKEN_EXPIRED
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
 from claude_swap.switcher import ClaudeAccountSwitcher
 from claude_swap.tui import data as tui_data
-from claude_swap.usage_store import UsageEntry
+from claude_swap.usage_store import STALE_OK_S, UsageEntry
 
 
 # ---------------------------------------------------------------------------
@@ -2084,3 +2084,54 @@ def test_the_auto_log_shows_the_warnings_that_came_with_a_switch():
 
     assert RELOGIN in event_text(event).plain
     assert SwitchEvent(trigger="proactive", **refs).human().endswith("(proactive)")
+
+
+@pytest.mark.asyncio
+class TestNextBestListsWhatTheEngineMayPick:
+    async def _next_best(self, tmp_path, *others) -> str:
+        from textual.widgets import Static
+
+        app = make_app(FakeSwitcher(
+            [make_account(1, active=True, entry=make_entry(91.0, 20.0)), *others], tmp_path))
+        async with app.run_test(size=(100, 40)) as pilot:
+            await settle(pilot)
+            await pilot.press("g")
+            await pilot.pause()
+            await settle(pilot)
+            return app.screen.query_one("#candidates", Static).render().plain
+
+    async def test_an_account_held_out_of_rotation_is_not_listed(self, tmp_path, fake_engine):
+        shown = await self._next_best(
+            tmp_path, make_account(2, disabled=True, entry=make_entry(1.0, 1.0)), make_account(3))
+
+        assert "user2@example.com" not in shown
+        assert "user3@example.com" in shown
+
+    async def test_a_quarantined_account_is_not_listed(self, tmp_path, fake_engine):
+        (tmp_path / "autoswitch_state.json").write_text(
+            json.dumps({"quarantine": {"2": {"email": "user2@example.com"}}}))
+        shown = await self._next_best(tmp_path, make_account(2), make_account(3))
+
+        assert "user2@example.com" not in shown
+        assert "user3@example.com" in shown
+
+    @pytest.mark.parametrize("included", [False, True])
+    async def test_an_api_key_account_is_listed_only_when_included(
+        self, tmp_path, fake_engine, included
+    ):
+        (tmp_path / "settings.json").write_text(
+            json.dumps({"autoswitch": {"includeApiKeyAccounts": included}}))
+        shown = await self._next_best(tmp_path, make_account(
+            2, kind="api_key", entry=make_entry(sentinel=USAGE_API_KEY)))
+
+        assert ("user2@example.com" in shown) is included
+
+    async def test_usage_too_old_to_act_on_does_not_rank_first(self, tmp_path, fake_engine):
+        shown = await self._next_best(
+            tmp_path,
+            make_account(2, entry=make_entry(1.0, 1.0, age_s=STALE_OK_S + 60)),
+            make_account(3, entry=make_entry(50.0, 10.0)),
+        )
+
+        assert shown.index("user3@example.com") < shown.index("user2@example.com")
+        assert "usage unknown" in shown

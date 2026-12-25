@@ -26,9 +26,12 @@ from textual.widgets import Footer, RichLog, Static
 
 from claude_swap import oauth
 from claude_swap.autoswitch import (
+    STATE_FILENAME,
     AutoSwitchEngine,
     AutoSwitchEvent,
     pct_label,
+    quarantined_numbers,
+    read_state,
 )
 from claude_swap.lines import binding_window
 from claude_swap.models import AccountsSnapshot
@@ -321,14 +324,24 @@ class AutoScreen(Screen):
         weekly = settings.weekly_threshold if settings else None
         ranked: list[tuple[float, str]] = []  # (sort key: -policy headroom, number)
         lines: dict[str, Text] = {}
+        quarantined = quarantined_numbers(
+            read_state(self.app.switcher.backup_dir / STATE_FILENAME))
+        api_keys = settings is not None and settings.include_api_key_accounts
         for acc in snap.accounts:
-            if acc.number == active_number or not acc.switchable:
+            if (
+                acc.number == active_number
+                or not acc.switchable
+                or acc.disabled
+                or acc.number in quarantined
+                or (acc.kind == "api_key" and not api_keys)
+            ):
                 continue
+            usage = acc.usage.decision_value()  # None once too old to act on
             line = (
                 acc.policy.threshold if acc.policy.threshold is not None else threshold
             )
             binding = binding_window(
-                oauth.relevant_windows(acc.usage.last_good, models),
+                oauth.relevant_windows(usage if isinstance(usage, dict) else None, models),
                 line,
                 weekly,
                 scale=threshold,
