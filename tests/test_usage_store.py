@@ -180,6 +180,36 @@ class TestExtendedTrust:
             "seven_day": {"pct": 10.0, "resets_at": iso},
         }
 
+    @pytest.mark.parametrize("pct, resets_in, trusted", [
+        (100.0, 600.0, False), (100.0, 6000.0, True), (99.0, 600.0, True),
+    ], ids=["reached-and-reset", "reached-not-reset", "not-reached"])
+    @pytest.mark.parametrize("window", ["five_hour", "seven_day"])
+    def test_a_reached_limit_is_unknown_after_its_reset(
+        self, store, clock, window, pct, resets_in, trusted
+    ):
+        far = self._usage_resetting_at(clock, 100 * 3600.0)
+        soon = self._usage_resetting_at(clock, resets_in)[window]
+        usage = {**far, window: {**soon, "pct": pct}}
+        store.record({"1": FetchRecord(usage=usage)}, IDENT)
+        clock.advance(601.0)
+        store.record({"1": FetchRecord(error="timeout")}, IDENT)
+
+        entry = store.entries(IDENT)["1"]
+
+        assert entry.decision_value() == (usage if trusted else None)
+        assert entry.last_good == usage
+
+    def test_a_reached_model_limit_is_unknown_after_its_reset(self, store, clock):
+        usage = self._usage_resetting_at(clock, 100 * 3600.0)
+        soon = self._usage_resetting_at(clock, 600.0)["five_hour"]["resets_at"]
+        usage["scoped"] = [{"name": "Fable", "pct": 100.0, "resets_at": soon}]
+        store.record({"1": FetchRecord(usage=usage)}, IDENT)
+        clock.advance(601.0)
+        store.record({"1": FetchRecord(error="timeout")}, IDENT)
+
+        assert store.entries(IDENT, models=("Fable",))["1"].decision_value() is None
+        assert store.entries(IDENT)["1"].decision_value() == usage
+
     def test_429_staleness_trusted_until_window_reset(self, store, clock):
         # A usage-endpoint 429 throttles polling; it does NOT move the account's
         # real windows. Usage only rises within a window (monotone until reset),
