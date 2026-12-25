@@ -970,12 +970,7 @@ class SessionManager:
         # `theme` key is load-bearing: claude shows onboarding when
         # `!config.theme || !config.hasCompletedOnboarding`.
         config_path = session_dir / ".claude.json"
-        existing: dict = {}
-        if config_path.exists():
-            try:
-                existing = json.loads(config_path.read_text(encoding="utf-8")) or {}
-            except (json.JSONDecodeError, OSError):
-                existing = {}
+        existing = self._load_json_object(config_path) or {}
         existing["oauthAccount"] = oauth_account
         existing["hasCompletedOnboarding"] = True
         existing.setdefault("theme", config_data.get("theme") or "dark")
@@ -1572,13 +1567,11 @@ class SessionManager:
 
     @staticmethod
     def _read_manifest(manifest_path: Path) -> list[str]:
-        try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            items = data.get("items", [])
-            # Only ever act on names we could have created.
-            return [i for i in items if i in SHARED_ITEMS + HISTORY_ITEMS]
-        except (OSError, json.JSONDecodeError, AttributeError):
+        items = (SessionManager._load_json_object(manifest_path) or {}).get("items")
+        if not isinstance(items, list):
             return []
+        # Only ever act on names we could have created.
+        return [i for i in items if i in SHARED_ITEMS + HISTORY_ITEMS]
 
     @staticmethod
     def _manifest_mode(manifest_path: Path) -> str | None:
