@@ -1875,3 +1875,45 @@ class TestLoginExpiresAtIso:
     ])
     def test_anything_but_a_positive_epoch_is_unknown(self, creds):
         assert oauth.login_expires_at_iso(creds) is None
+
+
+class TestRefreshResponseWithoutALifetime:
+    """The old refresh token is spent once the server answers: keep the new pair."""
+
+    OLD_EXPIRY = 4_000_000_000_000
+
+    def _refresh(self, **extra) -> oauth.RefreshOutcome:
+        response = MagicMock()
+        response.read.return_value = json.dumps(
+            {"access_token": "new-access", "refresh_token": "new-refresh", **extra}
+        ).encode()
+        response.__enter__ = lambda s: s
+        response.__exit__ = MagicMock(return_value=False)
+        credentials = json.dumps({"claudeAiOauth": {
+            "accessToken": "old-access", "refreshToken": "old-refresh",
+            "expiresAt": self.OLD_EXPIRY, "scopes": ["user:profile"],
+        }})
+        with patch("claude_swap.oauth.urllib.request.urlopen", return_value=response):
+            return oauth.try_refresh_oauth_credentials(credentials)
+
+    @pytest.mark.parametrize("extra", [
+        {}, {"expires_in": None}, {"expires_in": "3600"},
+        {"expires_in": 3600, "scope": ["user:profile"]},
+    ], ids=["absent", "null", "text", "scope-list"])
+    def test_the_new_tokens_are_kept(self, extra):
+        outcome = self._refresh(**extra)
+
+        assert outcome.error is None
+        renewed = json.loads(outcome.credentials)["claudeAiOauth"]
+        assert (renewed["accessToken"], renewed["refreshToken"]) == (
+            "new-access", "new-refresh")
+        assert renewed["scopes"] == ["user:profile"]
+
+    def test_an_unknown_lifetime_still_sorts_after_the_old_generation(self):
+        renewed = json.loads(self._refresh().credentials)["claudeAiOauth"]
+        assert renewed["expiresAt"] > self.OLD_EXPIRY
+
+    def test_a_given_lifetime_is_used(self):
+        before_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        renewed = json.loads(self._refresh(expires_in=3600).credentials)["claudeAiOauth"]
+        assert before_ms + 3_600_000 <= renewed["expiresAt"] < before_ms + 3_700_000

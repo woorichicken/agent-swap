@@ -158,6 +158,21 @@ class RefreshOutcome:
     stashed: bool = False
 
 
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _renewed_expiry(lifetime_s: object, replaced_expiry: object, now_ms: int) -> float:
+    """``expiresAt`` for a token just issued (``expires_in`` is optional, RFC 6749 5.1).
+
+    Without a lifetime the token counts as due at its next use, while still
+    sorting after the generation it replaced: stored copies are ordered by it.
+    """
+    if _is_number(lifetime_s):
+        return now_ms + lifetime_s * 1000
+    return max(now_ms, replaced_expiry if _is_number(replaced_expiry) else 0) + 1
+
+
 def try_refresh_oauth_credentials(
     credentials: str, timeout_s: float = 10.0
 ) -> RefreshOutcome:
@@ -203,10 +218,12 @@ def try_refresh_oauth_credentials(
 
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         oauth["accessToken"] = resp_data["access_token"]
-        oauth["expiresAt"] = now_ms + resp_data["expires_in"] * 1000
+        oauth["expiresAt"] = _renewed_expiry(
+            resp_data.get("expires_in"), oauth.get("expiresAt"), now_ms
+        )
         if resp_data.get("refresh_token"):
             oauth["refreshToken"] = resp_data["refresh_token"]
-        if resp_data.get("scope"):
+        if isinstance(resp_data.get("scope"), str) and resp_data["scope"]:
             oauth["scopes"] = resp_data["scope"].split()
 
         data["claudeAiOauth"] = oauth
