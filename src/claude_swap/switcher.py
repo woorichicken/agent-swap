@@ -7610,6 +7610,7 @@ class ClaudeAccountSwitcher:
                     self._logger.info(
                         f"Activated account {target_account} (no prior live account)"
                     )
+                self._warn_if_previous_key_remains(emit_output, warnings_out)
                 if emit_output:
                     print(
                         f"{accent('Activated')} Account-{target_account} ({target_email})"
@@ -7899,12 +7900,28 @@ class ClaudeAccountSwitcher:
             print()
             self._print_switch_followup()
             print()
+        self._warn_if_previous_key_remains(emit_output, warnings_out)
         self._replan_new_active(
             target_account,
             target_email,
             data["accounts"][target_account].get("organizationUuid", ""),
         )
         return {"from": from_ref, "to": to_ref, "warnings": warnings_out}
+
+    def _warn_if_previous_key_remains(
+        self, emit_output: bool, warnings_out: list[str]
+    ) -> None:
+        if not self._store._previous_key_remains:
+            return
+        msg = (
+            "The Keychain refused the new API key and still holds the previous "
+            "API key, which Claude Code reads first. Unlock the Keychain and "
+            "switch again."
+        )
+        if emit_output:
+            warning(msg)
+        else:
+            warnings_out.append(msg)
 
     def _print_switch_followup(self) -> None:
         """Print the note after a successful switch, keyed to where the active
