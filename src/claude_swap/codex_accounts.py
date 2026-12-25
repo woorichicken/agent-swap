@@ -212,8 +212,13 @@ def live_identity(*, strict: bool = False) -> CodexIdentity | None:
         return None
 
 
+def _slots_for(identity: CodexIdentity, slots: list[CodexSlot]) -> list[CodexSlot]:
+    """Usually one. Two when a slot was unreadable while its login was saved again."""
+    return [slot for slot in slots if slot.identity.key == identity.key]
+
+
 def _slot_for(identity: CodexIdentity, slots: list[CodexSlot]) -> CodexSlot | None:
-    return next((slot for slot in slots if slot.identity.key == identity.key), None)
+    return next(iter(_slots_for(identity, slots)), None)
 
 
 def _next_number() -> int:
@@ -235,11 +240,12 @@ def add(source: Path | None = None) -> tuple[CodexSlot, bool]:
         if raw is None:
             raise CodexAccountError(f"no Codex login at {source}")
         identity = identity_of(raw)
-        existing = _slot_for(identity, list_slots())
-        number = existing.number if existing else _next_number()
-        path = store_dir() / f"{number}.json"
-        _write_private(path, raw)
-    return CodexSlot(number, identity, path), existing is None
+        saved = _slots_for(identity, list_slots())
+        numbers = [slot.number for slot in saved] or [_next_number()]
+        for number in numbers:
+            _write_private(store_dir() / f"{number}.json", raw)
+    path = store_dir() / f"{numbers[0]}.json"
+    return CodexSlot(numbers[0], identity, path), not saved
 
 
 def capture_live() -> CodexSlot | None:
@@ -265,12 +271,11 @@ def _capture_live_locked() -> CodexSlot | None:
         identity = identity_of(raw)
     except CodexAccountError:
         return None
-    slot = _slot_for(identity, list_slots())
-    if slot is None:
-        return None
-    if _read_bytes(slot.path) != raw:
-        _write_private(slot.path, raw)
-    return slot
+    saved = _slots_for(identity, list_slots())
+    for slot in saved:
+        if _read_bytes(slot.path) != raw:
+            _write_private(slot.path, raw)
+    return saved[0] if saved else None
 
 
 def resolve(target: str, slots: list[CodexSlot] | None = None) -> CodexSlot:
@@ -331,7 +336,9 @@ def _switch_locked(destination: CodexSlot) -> CodexSlot:
                 "run `aswap codex add` first so it is not lost"
             )
         _capture_until_stable(live_raw)
-    target_raw = destination.path.read_bytes()
+    copies = _slots_for(destination.identity, list_slots()) or [destination]
+    newest = max(copies, key=lambda slot: slot.path.stat().st_mtime_ns)
+    target_raw = newest.path.read_bytes()
     identity_of(target_raw)
     _write_private(auth_path(), target_raw)
     return destination

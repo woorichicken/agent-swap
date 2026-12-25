@@ -775,6 +775,50 @@ def test_changes_are_refused_in_one_line_without_file_locks(
     assert len(codex_accounts.list_slots()) == 2
 
 
+def _saved_twice(codex_home: Path, tmp_path: Path) -> None:
+    """WORK is in slot 2 (w1) and, saved again while 2 was unreadable, in slot 3 (w2)."""
+    _two_saved(codex_home, tmp_path)
+    unreadable = codex_accounts.store_dir() / "2.json"
+    kept, saved_at = unreadable.read_bytes(), unreadable.stat().st_mtime_ns
+    unreadable.write_bytes(b"{")
+    assert _save_from(tmp_path, _auth(*WORK, "w2")).number == 3
+    unreadable.write_bytes(kept)
+    os.utime(unreadable, ns=(saved_at, saved_at))
+
+
+@pytest.mark.parametrize("number", ["2", "3"])
+def test_a_login_saved_twice_installs_its_newest_copy(codex_home, tmp_path, number):
+    _saved_twice(codex_home, tmp_path)
+
+    codex_accounts.switch(number)
+
+    assert _live(codex_home) == _auth(*WORK, "w2")
+
+
+@pytest.mark.parametrize("number", ["2", "3"])
+def test_a_login_saved_twice_keeps_refreshed_tokens_in_both_copies(
+    codex_home, tmp_path, number,
+):
+    _saved_twice(codex_home, tmp_path)
+    codex_accounts.switch(number)
+    _set_live(codex_home, _auth(*WORK, "w3"))
+    codex_accounts.switch("1")
+
+    codex_accounts.switch(number)
+
+    assert _live(codex_home) == _auth(*WORK, "w3")
+
+
+def test_saving_a_login_that_is_saved_twice_updates_both_copies(codex_home, tmp_path):
+    _saved_twice(codex_home, tmp_path)
+
+    _save_from(tmp_path, _auth(*WORK, "w4"))
+
+    store = codex_accounts.store_dir()
+    assert [(store / f"{n}.json").read_bytes() for n in (2, 3)] == [_auth(*WORK, "w4")] * 2
+    assert (store / "1.json").read_bytes() == _auth(*PERSONAL, "r1")
+
+
 def test_capture_without_a_live_login_leaves_no_codex_home_behind(tmp_path, monkeypatch):
     missing = tmp_path / "no-codex"
     monkeypatch.setenv("CODEX_HOME", str(missing))
