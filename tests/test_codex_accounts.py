@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -629,3 +630,109 @@ def test_owner_of_a_corrupt_slot_can_save_again_under_a_new_number(codex_home, t
     assert slot.number == 3
     assert codex_accounts.switch(WORK[0]).number == 3
     assert _refresh_token(codex_home / "auth.json") == "w2"
+
+
+RIVAL_HEAD_START_SECONDS = 0.5
+
+
+def _rival_runs_after(monkeypatch, name: str, rival) -> "threading.Thread":
+    """Start ``rival`` in another thread right after the first call to ``name`` returns."""
+    real = getattr(codex_accounts, name)
+    thread = threading.Thread(target=rival)
+    started = []
+
+    def hooked(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if not started:
+            started.append(True)
+            thread.start()
+            thread.join(RIVAL_HEAD_START_SECONDS)
+        return result
+
+    monkeypatch.setattr(codex_accounts, name, hooked)
+    return thread
+
+
+def test_capture_saves_the_refreshed_live_login(codex_home, tmp_path):
+    _two_saved(codex_home, tmp_path)
+    _set_live(codex_home, _auth(*PERSONAL, "r2"))
+
+    codex_accounts.capture_live()
+
+    assert _refresh_token(codex_accounts.store_dir() / "1.json") == "r2"
+
+
+@pytest.mark.parametrize("save", ["capture_live", "add"])
+def test_saving_never_puts_an_old_copy_over_the_one_a_switch_just_saved(
+    codex_home, tmp_path, monkeypatch, save,
+):
+    _two_saved(codex_home, tmp_path)
+
+    def codex_refreshes_then_user_switches():
+        _set_live(codex_home, _auth(*PERSONAL, "r2"))
+        codex_accounts.switch("2")
+
+    rival = _rival_runs_after(monkeypatch, "list_slots", codex_refreshes_then_user_switches)
+    getattr(codex_accounts, save)()
+    rival.join()
+
+    assert _live(codex_home) == _auth(*WORK, "w1")
+    assert _refresh_token(codex_accounts.store_dir() / "1.json") == "r2"
+
+
+def test_two_logins_added_at_once_get_separate_slots(codex_home, tmp_path, monkeypatch):
+    first, second = tmp_path / "a.json", tmp_path / "b.json"
+    first.write_bytes(_auth("a@example.com", "acct-a", "a1"))
+    second.write_bytes(_auth("b@example.com", "acct-b", "b1"))
+
+    rival = _rival_runs_after(monkeypatch, "_next_number", lambda: codex_accounts.add(second))
+    codex_accounts.add(first)
+    rival.join()
+
+    assert {slot.identity.email for slot in codex_accounts.list_slots()} == {
+        "a@example.com", "b@example.com"}
+
+
+@pytest.fixture
+def held_auth_lock(codex_home, monkeypatch):
+    def no_waiting(_seconds):
+        raise AssertionError("waited for the lock")
+
+    monkeypatch.setattr(codex_accounts.time, "sleep", no_waiting)
+    with FileLock(codex_home / "auth.json.lock"):
+        yield
+
+
+def test_menubar_rows_stay_and_do_not_wait_while_the_lock_is_held(codex_home, tmp_path, request):
+    from claude_swap.menubar import codex_account_rows
+
+    _two_saved(codex_home, tmp_path)
+    rows = codex_account_rows()
+    request.getfixturevalue("held_auth_lock")
+
+    assert len(rows) == 2
+    assert codex_account_rows() == rows
+    assert set(codex_accounts.read_all_usage()) == {1, 2}
+
+
+@posix_modes
+def test_menubar_rows_stay_when_the_lock_file_cannot_be_created(codex_home, tmp_path):
+    from claude_swap.menubar import codex_account_rows
+
+    _two_saved(codex_home, tmp_path)
+    (codex_home / "auth.json.lock").unlink()
+    codex_home.chmod(0o500)
+    try:
+        assert len(codex_account_rows()) == 2
+        with pytest.raises(codex_accounts.CodexAccountError, match="cannot lock"):
+            codex_accounts.add()
+    finally:
+        codex_home.chmod(0o700)
+
+
+def test_capture_without_a_live_login_leaves_no_codex_home_behind(tmp_path, monkeypatch):
+    missing = tmp_path / "no-codex"
+    monkeypatch.setenv("CODEX_HOME", str(missing))
+
+    assert codex_accounts.capture_live() is None
+    assert not missing.exists()
