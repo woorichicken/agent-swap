@@ -147,3 +147,75 @@ class TestSwitchRepeatedAfterAKill:
 
         assert _stored(switcher, "1") == rotated
         assert _stored(switcher, "2") == LOGIN_2
+
+
+class TestApiKeyWriteThatFailsHalfWay:
+    """On macOS the key reaches the Keychain before the config is updated."""
+
+    @pytest.fixture(params=[1, 99], ids=["config-fails-once", "config-keeps-failing"])
+    def config_failures(self, request) -> int:
+        return request.param
+
+    @staticmethod
+    def _break_config(switcher, monkeypatch, failures: int) -> None:
+        update = switcher._store._update_global_config
+        left = [failures]
+
+        def failing(mutator):
+            if left[0]:
+                left[0] -= 1
+                raise CredentialWriteError("No space left on device")
+            update(mutator)
+
+        monkeypatch.setattr(switcher._store, "_update_global_config", failing)
+
+    @staticmethod
+    def _keychain(service: str) -> str | None:
+        return macos_keychain.get_password(
+            service, macos_keychain.keychain_account_name()
+        )
+
+    @pytest.mark.parametrize("force", [False, True], ids=["switch", "direct"])
+    def test_previous_key_is_live_again(
+        self, temp_home: Path, monkeypatch, config_failures, force
+    ):
+        switcher = _on_account_1(Platform.MACOS, KEY_1, KEY_2)
+        self._break_config(switcher, monkeypatch, config_failures)
+
+        with pytest.raises(ClaudeSwitchError, match="No space left"):
+            switcher._perform_switch("2", emit_output=False, force_activate=force)
+
+        assert self._keychain(CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE) == KEY_1
+        assert _live_email() == EMAILS["1"]
+        assert _stored(switcher, "1") == KEY_1
+
+    @pytest.mark.parametrize("force", [False, True], ids=["switch", "direct"])
+    def test_new_key_does_not_stay_beside_the_previous_login(
+        self, temp_home: Path, monkeypatch, config_failures, force
+    ):
+        switcher = _on_account_1(Platform.MACOS, LOGIN_1, KEY_2)
+        self._break_config(switcher, monkeypatch, config_failures)
+
+        with pytest.raises(ClaudeSwitchError, match="No space left"):
+            switcher._perform_switch("2", emit_output=False, force_activate=force)
+
+        assert self._keychain(CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE) is None
+        assert self._keychain(CLAUDE_CODE_KEYCHAIN_SERVICE) == LOGIN_1
+
+    def test_control_a_later_step_failing_is_rolled_back(
+        self, temp_home: Path, monkeypatch
+    ):
+        switcher = _on_account_1(Platform.MACOS, KEY_1, KEY_2)
+        config_path = switcher._get_claude_config_path()
+        write_json = switcher._write_json
+
+        def fail_on_config(path, data):
+            if path == config_path:
+                raise OSError("No space left on device")
+            write_json(path, data)
+
+        monkeypatch.setattr(switcher, "_write_json", fail_on_config)
+        with pytest.raises(ClaudeSwitchError, match="rolled back"):
+            switcher._perform_switch("2", emit_output=False)
+
+        assert self._keychain(CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE) == KEY_1

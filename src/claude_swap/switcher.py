@@ -19,6 +19,7 @@ from claude_swap import agent_usage, macos_keychain
 from claude_swap.exceptions import (
     AccountNotFoundError,
     ConfigError,
+    CredentialPartlyWrittenError,
     CredentialReadError,
     LockError,
     SessionError,
@@ -7404,11 +7405,15 @@ class ClaudeAccountSwitcher:
                 creds_written = False
                 config_written = False
                 try:
-                    self._write_credentials(
-                        self._prepare_credentials_for_activation(
-                            target_creds, rollback_creds
+                    try:
+                        self._write_credentials(
+                            self._prepare_credentials_for_activation(
+                                target_creds, rollback_creds
+                            )
                         )
-                    )
+                    except CredentialPartlyWrittenError:
+                        creds_written = True
+                        raise
                     creds_written = True
 
                     # Mirror the normal switch path: preserve existing local
@@ -7680,11 +7685,15 @@ class ClaudeAccountSwitcher:
                     )
 
                 # Step 3: Activate target account - credentials
-                self._write_credentials(
-                    self._prepare_credentials_for_activation(
-                        target_creds, original_creds
+                try:
+                    self._write_credentials(
+                        self._prepare_credentials_for_activation(
+                            target_creds, original_creds
+                        )
                     )
-                )
+                except CredentialPartlyWrittenError:
+                    transaction.record_step("credentials_written")
+                    raise
                 transaction.record_step("credentials_written")
                 self._logger.info("Wrote target credentials")
 

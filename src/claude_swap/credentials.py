@@ -30,6 +30,7 @@ from typing import NamedTuple, Protocol
 from claude_swap import macos_keychain
 from claude_swap.exceptions import (
     CredentialError,
+    CredentialPartlyWrittenError,
     CredentialReadError,
     CredentialWriteError,
 )
@@ -897,10 +898,13 @@ class CredentialStore:
 
         try:
             self._update_global_config(_mutate)
-        except CredentialWriteError:
-            raise
         except Exception as e:
-            raise CredentialWriteError(f"Failed to write managed API key: {e}")
+            message = f"Failed to write managed API key: {e}"
+            if wrote_to_keychain:
+                raise CredentialPartlyWrittenError(message) from e
+            if isinstance(e, CredentialWriteError):
+                raise
+            raise CredentialWriteError(message)
 
         # Mutual exclusion: drop the OAuth credential so it can't shadow the key.
         self._clear_oauth_credential()
