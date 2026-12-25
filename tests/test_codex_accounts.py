@@ -755,3 +755,26 @@ def test_remove_keeps_the_login_a_switch_just_made_live(codex_home, tmp_path, mo
     live = codex_accounts.live_identity()
     assert live is not None
     assert live.key in {slot.identity.key for slot in codex_accounts.list_slots()}
+
+
+@pytest.mark.parametrize("torn_length", [0, 40])
+def test_remove_refuses_while_the_live_file_is_half_written(codex_home, tmp_path, torn_length):
+    _two_saved(codex_home, tmp_path)
+    _set_live(codex_home, _live(codex_home)[:torn_length])
+
+    with pytest.raises(codex_accounts.CodexAccountError, match="not valid JSON"):
+        codex_accounts.remove("1")
+
+    assert _refresh_token(codex_accounts.store_dir() / "1.json") == "r1"
+
+
+@pytest.mark.parametrize("live", [None, b'{"auth_mode": "apikey", "OPENAI_API_KEY": "sk-x"}'])
+def test_remove_works_when_no_chatgpt_login_is_live(codex_home, tmp_path, live):
+    _two_saved(codex_home, tmp_path)
+    (codex_home / "auth.json").unlink()
+    if live is not None:
+        _set_live(codex_home, live)
+
+    codex_accounts.remove("1")
+
+    assert [slot.number for slot in codex_accounts.list_slots()] == [2]

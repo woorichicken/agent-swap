@@ -62,6 +62,10 @@ class CodexAuthLockError(CodexAccountError):
     pass
 
 
+class CodexAuthUnreadableError(CodexAccountError):
+    pass
+
+
 @dataclass(frozen=True)
 class CodexIdentity:
     account_id: str
@@ -109,7 +113,7 @@ def identity_of(raw: bytes) -> CodexIdentity:
     try:
         data = json.loads(raw)
     except ValueError as exc:
-        raise CodexAccountError("auth.json is not valid JSON") from exc
+        raise CodexAuthUnreadableError("auth.json is not valid JSON") from exc
     if not isinstance(data, dict):
         raise CodexAccountError("auth.json is not a JSON object")
     if data.get("auth_mode") != CHATGPT_AUTH_MODE:
@@ -193,12 +197,17 @@ def list_slots() -> list[CodexSlot]:
     return sorted(slots, key=lambda slot: slot.number)
 
 
-def live_identity() -> CodexIdentity | None:
+def live_identity(*, strict: bool = False) -> CodexIdentity | None:
+    """The live login, or None. ``strict`` raises when the file is damaged."""
     raw = _read_bytes(auth_path())
     if raw is None:
         return None
     try:
         return identity_of(raw)
+    except CodexAuthUnreadableError:
+        if strict:
+            raise
+        return None
     except CodexAccountError:
         return None
 
@@ -330,7 +339,12 @@ def switch(target: str) -> CodexSlot:
 def remove(target: str) -> CodexSlot:
     with _auth_lock():
         slot = resolve(target)
-        live = live_identity()
+        try:
+            live = live_identity(strict=True)
+        except CodexAuthUnreadableError as exc:
+            raise CodexAccountError(
+                f"cannot tell which login is live ({exc}); not removing any"
+            ) from exc
         if live is not None and live.key == slot.identity.key:
             raise CodexAccountError("that login is the live one; switch away before removing it")
         slot.path.unlink()
