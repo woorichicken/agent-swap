@@ -693,7 +693,9 @@ class ClaudeAccountSwitcher:
         return self._store._use_keychain()
 
     def _read_credentials(self) -> str | None:
-        return self._store._read_credentials()
+        active = self._store._read_active_credentials()
+        self._active_verdict_tls.last_read_degraded = active.degraded
+        return active.value
 
     def _read_active_credentials(self) -> ActiveCredentials:
         return self._store._read_active_credentials()
@@ -7116,6 +7118,43 @@ class ClaudeAccountSwitcher:
             self._logger.debug(f"Profile resolution raised: {e!r}")
         return result
 
+    def _fallback_login_verdict(self, account_num: str, email: str, live: str) -> str:
+        """``"usable"``, ``"older"`` than the stored login, or ``"unknown"``.
+
+        Only a login from the plaintext file behind a failing Keychain is in
+        doubt: Claude Code may have renewed it in the Keychain alone.
+        """
+        if not getattr(self._active_verdict_tls, "last_read_degraded", False):
+            return "usable"
+        stored, unreadable = self._read_account_credentials_ex(account_num, email)
+        if unreadable:
+            return "unknown"
+        if not stored:
+            return "usable"
+        live_expiry, stored_expiry = (
+            (oauth.extract_oauth_data(creds) or {}).get("expiresAt")
+            for creds in (live, stored)
+        )
+        if live_expiry is None:
+            return "unknown"
+        try:
+            older = float(live_expiry) < float(stored_expiry or 0)
+        except (TypeError, ValueError):
+            return "usable"
+        return "older" if older else "usable"
+
+    def _set_aside_fallback_login(
+        self, live: str, verdict: str, account_num: str, resolved: dict | None
+    ) -> None:
+        """Keep a copy of ``live``, one per login however often this repeats."""
+        reasons = {"unknown": "not-comparable", "older": "older-than-stored"}
+        for entry_id, row in self._store._list_unclaimed_credentials().items():
+            if row.get("reason") in reasons.values() and (
+                self._store._read_unclaimed_credential(entry_id)[0] == live
+            ):
+                return
+        self._stash_live_credential(live, reasons[verdict], account_num, resolved)
+
     def _classify_outgoing_credential(
         self,
         current_account: str,
@@ -7811,7 +7850,39 @@ class ClaudeAccountSwitcher:
                     current_account, current_email, original_creds,
                     provenance, data,
                 )
-                if kind in ("foreign", "alien", "known-foreign"):
+                verdict = "usable"
+                if kind in ("unresolved", "own-family", "own-rotated"):
+                    verdict = self._fallback_login_verdict(
+                        current_account, current_email, original_creds
+                    )
+                if verdict != "usable":
+                    # A switch that fails on its target anyway must not leave
+                    # a copy behind.
+                    self._read_target_credentials(target_account, target_email)
+                    self._set_aside_fallback_login(
+                        original_creds, verdict, current_account,
+                        provenance.get("resolved"),
+                    )
+                    found = (
+                        "could not be compared with the stored one"
+                        if verdict == "unknown"
+                        else "expires earlier than the stored one"
+                    )
+                    self._write_account_config(
+                        current_account, current_email, original_config
+                    )
+                    msg = (
+                        "The macOS Keychain could not be read, and the login "
+                        f"found on disk {found}, so it was set aside. "
+                        f"Account-{current_account}'s stored backup was kept. "
+                        "If the account cannot authenticate after switching "
+                        "back, log in with Claude Code and run: cswap add"
+                    )
+                    if emit_output:
+                        warning(msg)
+                    else:
+                        warnings_out.append(msg)
+                elif kind in ("foreign", "alien", "known-foreign"):
                     # Positively not this slot's bytes: never into a slot;
                     # never silently destroyed. The safety copy (which raises
                     # on failure, aborting before the live store is
