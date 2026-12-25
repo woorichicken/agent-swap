@@ -19,6 +19,7 @@ import os
 import sys
 from pathlib import Path
 
+from claude_swap.exceptions import ConfigError
 from claude_swap.fsutil import atomic_write_text
 from claude_swap.models import get_timestamp
 
@@ -55,6 +56,28 @@ class MappingStore:
         mappings = data.get("mappings", {})
         return mappings if isinstance(mappings, dict) else {}
 
+    def _load_for_write(self) -> dict[str, dict]:
+        """Like :meth:`load`, but a table it cannot read errors, never ``{}``.
+
+        A change starting from ``{}`` would replace every other mapping.
+        """
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (ValueError, OSError) as e:
+            raise ConfigError(
+                f"could not read {self.path} ({e}); fix or delete it before "
+                "changing mappings"
+            ) from e
+        mappings = data.get("mappings", {}) if isinstance(data, dict) else None
+        if not isinstance(mappings, dict):
+            raise ConfigError(
+                f"{self.path} is not a mapping table; fix or delete it before "
+                "changing mappings"
+            )
+        return mappings
+
     def all(self) -> dict[str, dict]:
         """Public alias for the full mapping table."""
         return self.load()
@@ -65,7 +88,7 @@ class MappingStore:
 
     def set(self, path: str | Path, email: str, org_uuid: str) -> None:
         """Upsert a mapping for ``path`` and persist atomically."""
-        mappings = self.load()
+        mappings = self._load_for_write()
         mappings[normalize_path(path)] = {
             "email": email,
             "organizationUuid": org_uuid or "",
@@ -75,7 +98,7 @@ class MappingStore:
 
     def remove(self, path: str | Path) -> bool:
         """Delete the mapping for ``path``; return whether one was removed."""
-        mappings = self.load()
+        mappings = self._load_for_write()
         if mappings.pop(normalize_path(path), None) is None:
             return False
         self._write(mappings)
