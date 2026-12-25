@@ -23,6 +23,7 @@ from claude_swap.exceptions import (
 from claude_swap.fsutil import atomic_write_text
 from claude_swap.json_output import SCHEMA_VERSION as JSON_SCHEMA_VERSION
 from claude_swap.json_output import usage_from_json
+from claude_swap.locking import FileLock
 from claude_swap.models import Platform, get_timestamp, normalize_alias
 from claude_swap.oauth import credential_fingerprint
 
@@ -400,6 +401,16 @@ def import_accounts(
     if not isinstance(accounts, list) or not accounts:
         raise TransferError("export file has no accounts to import")
 
+    switcher._setup_directories()
+    switcher._get_sequence_data_migrated()  # takes the same lock when needed
+    with FileLock(switcher.lock_file):
+        _import_envelope(switcher, envelope, accounts, force)
+
+
+def _import_envelope(
+    switcher: ClaudeAccountSwitcher, envelope: dict, accounts: list, force: bool
+) -> None:
+    """Body of :func:`import_accounts`; the caller holds ``switcher.lock_file``."""
     # Pass 1: validate every account before any writes. A malformed account
     # later in the list must not leave earlier accounts half-imported.
     local_data = switcher._get_sequence_data_migrated() or {}
@@ -493,7 +504,6 @@ def import_accounts(
 
     # Pass 2: writes. Validation is complete; remaining failures (disk I/O,
     # keyring) are environmental and don't reflect on the file's integrity.
-    switcher._setup_directories()
     switcher._init_sequence_file()
 
     imported = 0
