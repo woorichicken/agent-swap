@@ -1139,6 +1139,24 @@ class TestDashboard:
             await settle(pilot)
             assert ("add_token", "sk-ant-oat01-test", None, 5, True) in fake.calls
 
+    @pytest.mark.parametrize("pasted", [
+        "sk-ant-oat01-test", "sk-ant-\noat01-\r\n  test\n", "\nsk-ant-oat01-test"])
+    async def test_a_token_pasted_from_a_wrapped_terminal_is_whole(self, tmp_path, pasted):
+        from textual import events
+        from textual.widgets import Input
+
+        fake = FakeSwitcher([make_account(1, active=True)], tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await settle(pilot)
+            app.action_add_token()
+            await pilot.pause()
+            token = app.screen.query_one("#token", Input)
+            token.post_message(events.Paste(pasted))
+            await pilot.pause()
+
+            assert token.value == "sk-ant-oat01-test"
+
     async def test_add_token_occupied_slot_asks_first(self, tmp_path):
         fake = FakeSwitcher(
             [make_account(1, active=True), make_account(2)], tmp_path

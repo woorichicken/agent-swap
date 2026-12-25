@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -65,6 +66,15 @@ class TokenForm:
     slot: int | None
 
 
+class TokenInput(Input):
+    """Joins a token that was copied out of a terminal that wrapped it."""
+
+    def on_paste(self, event: events.Paste) -> None:
+        self.replace("".join(event.text.split()), *self.selection)
+        event.stop()
+        event.prevent_default()  # Input's own handler keeps only the first line
+
+
 class AddTokenModal(ModalScreen["TokenForm | None"]):
     """Collects a setup-token/API key, optional email label, optional slot.
 
@@ -87,7 +97,7 @@ class AddTokenModal(ModalScreen["TokenForm | None"]):
                 "(sk-ant-api…, sk-ant-usr…); the type is auto-detected.",
                 classes="modal-body",
             )
-            yield Input(password=True, placeholder="token (required)", id="token")
+            yield TokenInput(password=True, placeholder="token (required)", id="token")
             yield Input(placeholder="email label (optional)", id="email")
             yield Input(placeholder="slot number (optional)", id="slot", type="integer")
             yield Static("", id="form-error", classes="form-error")
