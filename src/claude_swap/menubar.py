@@ -1458,22 +1458,34 @@ def run(switcher) -> int:
                 "Switch takes effect within ~30s — restart Claude Code to apply immediately.",
             )
 
+        def _report_switch(self, result):
+            """Say what a switch did: it can end without changing the account."""
+            if result["reason"] == "unmanaged-account":
+                self.switcher.add_account()
+                rumps.notification(
+                    "agent-swap",
+                    "Claude account not switched",
+                    "The current login was not saved yet, so it was saved first. "
+                    "Choose the switch again.",
+                )
+            elif result["switched"]:
+                self._notify_switched()
+            else:
+                rumps.notification(
+                    "agent-swap", "Claude account not switched", result["message"])
+            self.refresh_async()
+
         def _make_switch_to(self, num, email, org_uuid):
             switch = self._for_shown_account(
-                num, email, org_uuid, lambda: self.switcher.switch_to(str(num)))
-
-            def cb(_sender):
-                if switch():
-                    self._notify_switched()
-                    self.refresh_async()
-            return cb
+                num, email, org_uuid,
+                lambda: self._report_switch(
+                    self.switcher.switch_to(str(num), json_output=True)))
+            return lambda _sender: switch()
 
         def _switch(self, strategy):
-            def cb(_sender):
-                if self._guard(lambda: self.switcher.switch(strategy=strategy)):
-                    self._notify_switched()
-                    self.refresh_async()
-            return cb
+            return lambda _sender: self._guard(
+                lambda: self._report_switch(
+                    self.switcher.switch(strategy=strategy, json_output=True)))
 
         def _make_remove(self, num, email, org_uuid, label):
             remove = self._for_shown_account(

@@ -170,6 +170,7 @@ def _emails(switcher) -> dict[str, str]:
             for num, acc in switcher._get_sequence_data()["accounts"].items()}
 
 
+SWITCHED = {"switched": True, "reason": "switched", "message": "", "warnings": []}
 REMOVE = "Remove"
 DISABLE = "Disable / enable"
 
@@ -195,7 +196,8 @@ def test_remove_row_refuses_after_the_numbers_were_swapped(app, gui, accounts):
 
 def test_switch_row_refuses_after_the_numbers_were_swapped(app, gui, accounts, monkeypatch):
     switched = []
-    monkeypatch.setattr(accounts, "switch_to", switched.append)
+    monkeypatch.setattr(accounts, "switch_to",
+                        lambda num, **_k: switched.append(num) or SWITCHED)
     gui.click("3  c@example.com")
     accounts.swap_accounts("2", "3")
 
@@ -434,3 +436,41 @@ def test_a_failed_pass_does_not_block_later_refreshes(app, gui, monkeypatch):
     gui.run_workers()
 
     assert app._refreshing is False
+
+
+def _said(gui) -> list[str]:
+    return [subtitle for _title, subtitle, _message in gui.notifications]
+
+
+@pytest.mark.parametrize("row", ["Rotate to next", "Switch to best", "Next available"])
+def test_a_menu_switch_with_nowhere_to_go_is_not_called_a_switch(app, gui, accounts, row):
+    for number in ("2", "3"):
+        accounts.set_account_disabled(number, True)
+
+    gui.click(row)
+
+    assert accounts.current_account_number() == "1"
+    assert _said(gui) == ["Claude account not switched"]
+    assert gui.notifications[-1][2]
+
+
+def test_a_menu_switch_from_an_unsaved_login_saves_it_and_says_so(
+    app, gui, accounts, monkeypatch,
+):
+    saved = []
+    monkeypatch.setattr(accounts, "_get_current_account", lambda: ("new@example.com", ""))
+    monkeypatch.setattr(accounts, "add_account", lambda: saved.append("new@example.com"))
+
+    gui.click("Rotate to next")
+
+    assert saved == ["new@example.com"]
+    assert _said(gui) == ["Claude account not switched"]
+    assert "saved first" in gui.notifications[-1][2]
+
+
+def test_a_menu_switch_that_switched_says_so(app, gui, accounts, monkeypatch):
+    monkeypatch.setattr(accounts, "switch", lambda **_k: SWITCHED)
+
+    gui.click("Rotate to next")
+
+    assert _said(gui) == ["Claude account switched"]
