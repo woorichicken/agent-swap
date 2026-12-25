@@ -1066,3 +1066,32 @@ def test_a_refused_add_does_not_create_the_store(codex_home, tmp_path):
         codex_accounts.add(source)
 
     assert not codex_accounts.store_dir().exists()
+
+
+def test_a_reading_is_not_used_for_the_account_that_took_over_its_number(
+    codex_home, tmp_path, monkeypatch,
+):
+    from claude_swap.menubar import codex_account_rows
+
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(codex_accounts, "read_slot_usage",
+                        lambda slot, **_k: _usage(100 if slot.number == 1 else 7))
+    usage = codex_accounts.read_all_usage()
+    assert "7%" in codex_account_rows(usage)[1].label
+    codex_accounts.remove("2")
+    assert _save_from(tmp_path, _auth("third@example.com", "acct-third", "t1")).number == 2
+
+    assert codex_accounts.auto_switch(99, usage) is None
+    assert _live(codex_home) == _auth(*PERSONAL, "r1")
+    assert "7%" not in codex_account_rows(usage)[1].label
+
+
+def test_a_reading_still_counts_while_its_account_keeps_the_number(
+    codex_home, tmp_path, monkeypatch,
+):
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(codex_accounts, "read_slot_usage",
+                        lambda slot, **_k: _usage(100 if slot.number == 1 else 7))
+    usage = codex_accounts.read_all_usage()
+
+    assert codex_accounts.auto_switch(99, usage).number == 2

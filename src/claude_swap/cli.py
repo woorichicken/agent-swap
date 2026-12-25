@@ -1306,7 +1306,9 @@ Examples:
                       "(`aswap codex recent` lists them with resume commands).")
                 return
             live = codex_accounts.live_identity()
-            live_slot = next((slot for slot in codex_accounts.list_slots()
+            slots = codex_accounts.list_slots()
+            usage = codex_accounts.readings_of(slots, usage)
+            live_slot = next((slot for slot in slots
                               if live is not None and slot.identity.key == live.key), None)
             if live_slot is None:
                 print("The current Codex login is not saved; nothing to do.")
@@ -1334,6 +1336,7 @@ Examples:
         usage = codex_accounts.read_all_usage()
         live = codex_accounts.live_identity()
         slots = codex_accounts.list_slots()
+        usage = codex_accounts.readings_of(slots, usage)
         now = time.time()
         if not slots:
             print("No saved Codex logins. Run `aswap codex add` to save the current one.")

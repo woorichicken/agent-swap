@@ -400,6 +400,7 @@ MAX_USAGE_RESPONSE_BYTES = 512_000
 SECONDS_PER_HOUR = 3600
 SECONDS_PER_DAY = 86400
 AUTH_REJECTED_STATUSES = (401, 403)
+READING_OWNER = "accountKey"
 
 
 def _window_label(seconds: object) -> str:
@@ -471,7 +472,18 @@ def read_slot_usage(slot: CodexSlot, *, timeout: float = USAGE_TIMEOUT_SECONDS) 
 
 def read_all_usage() -> dict[int, dict]:
     capture_live()
-    return {slot.number: read_slot_usage(slot) for slot in list_slots()}
+    return {slot.number: {**read_slot_usage(slot), READING_OWNER: slot.identity.key}
+            for slot in list_slots()}
+
+
+def readings_of(slots: list[CodexSlot], usage_by_number: dict[int, dict]) -> dict[int, dict]:
+    """The readings whose number still holds the account they were read for."""
+    return {
+        slot.number: reading
+        for slot in slots
+        if (reading := usage_by_number.get(slot.number)) is not None
+        and reading.get(READING_OWNER, slot.identity.key) == slot.identity.key
+    }
 
 
 def format_usage(usage: dict | None, now: float) -> str:
@@ -524,10 +536,11 @@ def live_at_threshold(usage_by_number: dict[int, dict], threshold: float) -> boo
     live = live_identity()
     if live is None:
         return None
-    live_slot = _slot_for(live, list_slots())
+    slots = list_slots()
+    live_slot = _slot_for(live, slots)
     if live_slot is None:
         return False
-    peak = _peak_percent(usage_by_number.get(live_slot.number))
+    peak = _peak_percent(readings_of(slots, usage_by_number).get(live_slot.number))
     return None if peak is None else peak >= threshold
 
 
@@ -540,7 +553,8 @@ def _auto_choice(
     live_slot = _slot_for(live, slots) if live is not None else None
     if live_slot is None:
         return None
-    number = pick_auto_target(usage_by_number, live_slot.number, threshold)
+    readings = readings_of(slots, usage_by_number)
+    number = pick_auto_target(readings, live_slot.number, threshold)
     target = next((slot for slot in slots if slot.number == number), None)
     return (live_slot.identity.key, target) if target is not None else None
 
