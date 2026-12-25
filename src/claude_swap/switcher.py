@@ -3215,15 +3215,15 @@ class ClaudeAccountSwitcher:
         """
         from claude_swap.session import scan_live_sessions
 
-        pids = self._live_session_pids(account_num, email)
+        session_dir = self._session_dir(account_num, email)
+        sessions, unreadable = scan_live_sessions(session_dir)
+        pids = [s.pid for s in sessions]
         if pids:
             raise SessionError(
                 f"Account-{account_num} ({email}) has a live session-mode Claude "
                 f"instance (PID {', '.join(map(str, pids))}). "
                 f"Exit it first, then retry {action}."
             )
-        session_dir = self._session_dir(account_num, email)
-        _, unreadable = scan_live_sessions(session_dir)
         if unreadable:
             raise SessionError(
                 f"Account-{account_num} ({email}) has {unreadable} session "
