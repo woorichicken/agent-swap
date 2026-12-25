@@ -673,6 +673,13 @@ def _headroom_by_account(
     }
 
 
+# What a switch leaves for the cooldown and the no-return rule.
+_SWITCH_RECORD = (
+    "lastSwitchAt", "lastSwitchTo", "lastSwitchFrom",
+    "leftHeadroom", "leftRecoveryAt", "leftTrigger",
+)
+
+
 def read_state(path: Path) -> dict:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -746,6 +753,7 @@ class AutoSwitchEngine:
         self._idle_hold_slow = False
         # Which credential the last ``_freshen_target`` verdict was about.
         self._judged_fingerprint: str | None = None
+        self._unsaved_switch: dict | None = None
         # One-shot typo guard for ``autoswitch.model``: resolved (and possibly
         # warned) on the first tick where every relevant account has readable
         # usage — adaptive polling legitimately leaves gaps before that.
@@ -758,7 +766,32 @@ class AutoSwitchEngine:
         return FileLock(self.state_path.parent / ".autoswitch_state.lock")
 
     def _read_state(self) -> dict:
-        return read_state(self.state_path)
+        state = read_state(self.state_path)
+        if self._unsaved_switch is not None:
+            saved_at = state.get("lastSwitchAt")
+            if (
+                not isinstance(saved_at, (int, float))
+                or saved_at < self._unsaved_switch["lastSwitchAt"]
+            ):
+                state.update(self._unsaved_switch)
+        return state
+
+    def _write_state(self, state: dict) -> None:
+        atomic_write_json(self.state_path, state)
+        self._unsaved_switch = None
+
+    def _record_switch(self, state: dict) -> str | None:
+        """Save the switch just made, or remember it in this process and say why not."""
+        try:
+            self._write_state(state)
+        except OSError as e:
+            self._unsaved_switch = {key: state.get(key) for key in _SWITCH_RECORD}
+            _logger.warning("Could not save the auto-switch state: %r", e)
+            return (
+                f"could not save the auto-switch state ({e.strerror or e}); "
+                "the cooldown lasts only while this process runs"
+            )
+        return None
 
     def _mutate_state(self, mutator: Callable[[dict], None]) -> dict:
         """Read-modify-write the state file under its lock; returns new state.
@@ -771,7 +804,7 @@ class AutoSwitchEngine:
             state = self._read_state()
             state["schemaVersion"] = STATE_SCHEMA_VERSION
             mutator(state)
-            atomic_write_json(self.state_path, state)
+            self._write_state(state)
             return state
 
     # -- quarantine -----------------------------------------------------------
@@ -968,7 +1001,12 @@ class AutoSwitchEngine:
         """Evaluate once: poll usage, maybe switch. Never raises."""
         try:
             outcome = self._tick_inner()
-            self._persist_health_counters(self._health_account)
+            try:
+                self._persist_health_counters(self._health_account)
+            except (OSError, ClaudeSwitchError) as e:
+                if outcome is not TickOutcome.SWITCHED:
+                    raise
+                _logger.warning("Could not save the health counters: %r", e)
             return outcome
         except ClaudeSwitchError as e:
             self._emit(ErrorEvent(message=str(e), transient=True))
@@ -2596,13 +2634,13 @@ class AutoSwitchEngine:
             # nulls then runs the wrong legs. Record it directly so the
             # reader never has to guess.
             state["leftTrigger"] = trigger
-            atomic_write_json(self.state_path, state)
+            unsaved = self._record_switch(state)
 
         event = SwitchEvent(
             trigger=trigger,
             from_ref=result.get("from"),
             to_ref=result.get("to"),
-            warnings=result.get("warnings", []),
+            warnings=[*result.get("warnings", []), *([unsaved] if unsaved else [])],
         )
         # The switcher logs "Switched from account X to Y" for every switch,
         # manual or automatic alike; without this line the log cannot tell

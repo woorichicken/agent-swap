@@ -7791,3 +7791,47 @@ class TestTheClockWasSetBack:
 
         reasons = [e.reason for e in harness.events if isinstance(e, NoSwitchEvent)]
         assert reasons == ["active-idle", "active-idle", "active-usage-unknown"]
+
+
+class TestTheSwitchRecordCannotBeSaved:
+    LEAVE_ONE = {"1": _usage(95), "2": _usage(50), "3": _usage(10)}
+    LEAVE_THREE = {"1": _usage(95), "2": _usage(10), "3": _usage(95)}
+
+    @pytest.fixture
+    def full_disk(self, monkeypatch):
+        from claude_swap.settings import atomic_write_json
+
+        disk = {"full": True}
+
+        def write(path, data):
+            if disk["full"]:
+                raise OSError(28, "No space left on device")
+            atomic_write_json(path, data)
+
+        monkeypatch.setattr("claude_swap.autoswitch.atomic_write_json", write)
+        return disk
+
+    def test_the_switch_is_still_reported(self, harness, full_disk):
+        assert harness.tick_with_usage(self.LEAVE_ONE) is TickOutcome.SWITCHED
+
+        switch = next(e for e in harness.events if isinstance(e, SwitchEvent))
+        assert switch.to_ref["number"] == harness.active_number() == 3
+        assert "No space left on device" in switch.warnings[-1]
+
+    def test_the_cooldown_still_holds_in_this_process(self, harness, full_disk):
+        harness.tick_with_usage(self.LEAVE_ONE)
+        harness.clock.advance(1)
+
+        assert harness.tick_with_usage(self.LEAVE_THREE) is TickOutcome.NO_ACTION
+
+        assert harness.active_number() == 3
+        assert harness.events[-1].reason == "cooldown"
+
+    def test_the_record_reaches_the_file_with_the_next_write(self, harness, full_disk):
+        harness.tick_with_usage(self.LEAVE_ONE)
+        full_disk["full"] = False
+
+        harness.engine._quarantine("2", "b@example.com", "invalid_grant")
+
+        assert harness.state()["lastSwitchTo"] == "3"
+        assert harness.state()["lastSwitchFrom"] == 1
