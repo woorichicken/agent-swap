@@ -899,6 +899,7 @@ def run(switcher) -> int:
                     and updated["antigravity"].get("reason") == "cache expired"
                     and isinstance(prev.get("antigravity"), dict)
                     and prev["antigravity"].get("quota")
+                    and prev["antigravity"].get("account") == updated["antigravity"].get("account")
                 ):
                     updated["antigravity"] = prev["antigravity"]
                 self._other_agents = updated

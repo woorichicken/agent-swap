@@ -540,3 +540,20 @@ def test_the_codex_headline_follows_an_automatic_switch(
     app.on_sync_tick(None)
 
     assert any(headline in item.title for item in gui.rows())
+
+
+@pytest.mark.parametrize("now_signed_in, kept", [("ali***", True), ("bob***", False)])
+def test_the_menu_keeps_an_antigravity_reading_only_for_its_account(
+    app, monkeypatch, now_signed_in, kept,
+):
+    quota = {"groups": [{"name": "x"}]}
+    app._other_agents = {"antigravity": {"account": "ali***", "quota": quota}}
+    app._agy_probe_at = menubar.time.time()
+    monkeypatch.setattr(
+        "claude_swap.agent_usage.read_other_agents",
+        lambda **_k: {"antigravity": {
+            "account": now_signed_in, "quota": None, "reason": "cache expired"}})
+
+    app._refresh_other_agents(True)
+
+    assert app._other_agents["antigravity"]["quota"] == (quota if kept else None)
