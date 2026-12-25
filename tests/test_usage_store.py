@@ -2071,3 +2071,54 @@ class TestTheClockWasSetBack:
         clock.advance(-1.0)
 
         assert store.entries(IDENT)["1"].decision_value() == USAGE
+
+
+class TestARefusalWithARetryAfter:
+    """Nobody may ask again before the server's deadline, so nothing is fresher."""
+
+    PLAN = (600.0, 600.0)
+
+    def _record_refusal(self, store, clock, retry_after_s) -> dict:
+        reading = TestAdopt._rejected_reading(clock, 3600.0, retry_after_s)
+        after_s, interval_s = self.PLAN
+        store.record({"1": FetchRecord(usage=reading)}, IDENT,
+                     plans={"1": (clock.now + after_s, interval_s)})
+        clock.advance(after_s + 1)
+        return reading
+
+    def test_it_is_known_until_the_deadline(self, store, clock):
+        reading = self._record_refusal(store, clock, 3600.0)
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.decision_value() == reading
+        assert oauth.account_headroom(entry.decision_value()) == 0.0
+
+    def test_control_resting_on_a_429_ends_with_the_window(self, store, clock):
+        resets_soon = TestExtendedTrust()._usage_resetting_at(clock, 1200.0)
+        store.record({"1": FetchRecord(usage=resets_soon)}, IDENT)
+        store.record({"1": FetchRecord(error="http-429", retry_after_s=3600.0)}, IDENT)
+
+        clock.advance(1100.0)
+        assert store.entries(IDENT)["1"].decision_value() == resets_soon
+
+        clock.advance(200.0)
+        entry = store.entries(IDENT)["1"]
+        assert entry.in_backoff(clock.now)
+        assert entry.decision_value() is None
+
+    def test_control_a_newer_reading_is_not_trusted_for_the_refusals_deadline(
+        self, store, clock
+    ):
+        self._record_refusal(store, clock, 3600.0)
+        store.adopt({"1": (USAGE, 0.0)}, IDENT)
+        clock.advance(STALE_OK_S + 1)
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.in_backoff(clock.now)
+        assert entry.decision_value() is None
+
+    def test_without_a_deadline_it_is_asked_again(self, store, clock):
+        self._record_refusal(store, clock, None)
+
+        assert store.entries(IDENT)["1"].decision_value() is None
+        assert set(store.reserve(["1"], IDENT, respect_plans=True)) == {"1"}

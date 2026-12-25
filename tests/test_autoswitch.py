@@ -7844,3 +7844,35 @@ class TestTheSwitchRecordCannotBeSaved:
 
         assert harness.state()["lastSwitchTo"] == "3"
         assert harness.state()["lastSwitchFrom"] == 1
+
+
+class TestAccountInUseRestingOnA429:
+    def test_control_it_is_left_once_its_window_rolled_over(self, harness):
+        """An old reading must not hold the engine for the rest of a long backoff."""
+        from datetime import datetime, timezone
+
+        from claude_swap.usage_store import FetchRecord
+
+        store = harness.switcher._usage_store
+        who = {"1": ("a@example.com", ""), "2": ("b@example.com", "")}
+        resets_at = datetime.fromtimestamp(
+            harness.clock.now + 1200.0, tz=timezone.utc).isoformat()
+        store.record({"1": FetchRecord(usage={
+            "five_hour": {"pct": 60.0, "resets_at": resets_at},
+            "seven_day": {"pct": 10.0}})}, who)
+        store.record(
+            {"1": FetchRecord(error="http-429", retry_after_s=3600.0)}, who)
+
+        def ticks(count: int) -> None:
+            for _ in range(count):
+                store.record({"2": FetchRecord(usage={
+                    "five_hour": {"pct": 10.0}, "seven_day": {"pct": 10.0}})}, who)
+                harness.tick_with_entries(store.entries(who))
+
+        harness.clock.advance(1100.0)
+        ticks(harness.settings.unhealthy_ticks + 1)
+        assert harness.active_number() == 1
+
+        harness.clock.advance(200.0)
+        ticks(harness.settings.unhealthy_ticks)
+        assert harness.active_number() == 2

@@ -1013,6 +1013,16 @@ class UsageStore:
             # polls this account and hands its readings over, so between two
             # hand-overs the last one is what decisions should run on.
             held = held_until is not None and now < held_until
+            backoff_until = _num_or_none(row.get("backoffUntil"))
+            # Only a refused probe: its reading says "at the limit" until then.
+            # After a failure the usage may have moved, so a rest adds no trust.
+            told_to_wait = (
+                backoff_until is not None
+                and now < backoff_until
+                and row.get("lastError") is None
+                and isinstance(last_good, dict)
+                and isinstance(last_good.get("rejected"), dict)
+            )
             trust_extended = (
                 within_ceiling
                 and (
@@ -1020,6 +1030,7 @@ class UsageStore:
                     or (next_poll_at is not None and now < next_poll_at)
                     or live_claim
                     or held
+                    or told_to_wait
                 )
             )
             out[num] = UsageEntry(
@@ -1029,7 +1040,7 @@ class UsageStore:
                 last_attempt_at=last_attempt_at,
                 consecutive_failures=consecutive_failures,
                 last_error=row.get("lastError"),
-                backoff_until=_num_or_none(row.get("backoffUntil")),
+                backoff_until=backoff_until,
                 next_poll_at=next_poll_at,
                 poll_interval_s=_num_or_none(row.get("pollIntervalS")),
                 last_429_at=_num_or_none(row.get("last429At")),
