@@ -8217,10 +8217,20 @@ class ClaudeAccountSwitcher:
 
         # Remove credentials. On macOS backups may be in the Keychain and/or .enc
         # files (auto-fallback), so clean both; Linux/WSL/Windows are file-only.
-        data = self._get_sequence_data()
-        if data:
-            for account_num, account_info in data.get("accounts", {}).items():
-                email = account_info.get("email", "")
+        data = self._get_sequence_data() or {}
+        owners = {
+            (num, info.get("email", "")): None
+            for num, info in data.get("accounts", {}).items()
+        }
+        # A save that stopped half way leaves a login the list never named.
+        for config_file in self.configs_dir.glob(".claude-config-*-*.json"):
+            num, _, email = (
+                config_file.name.removeprefix(".claude-config-")
+                .removesuffix(".json").partition("-")
+            )
+            owners[num, email] = None
+        if owners:
+            for account_num, email in owners:
                 nums = [account_num]
                 if str(account_num) != "None":
                     nums.append("None")
