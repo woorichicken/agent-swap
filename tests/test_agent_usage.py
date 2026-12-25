@@ -871,6 +871,21 @@ def test_byteplus_uses_cache_and_skips_repeated_arkcli_calls(executable, tmp_pat
     assert counter.read_text() == "2"
 
 
+def test_byteplus_shows_a_reading_it_could_not_cache(executable, tmp_path, monkeypatch):
+    executable("arkcli", _arkcli_script(f"""
+        import json
+        print(json.dumps({_BYTEPLUS_SAMPLE!r}), flush=True)
+    """))
+    not_a_folder = tmp_path / "not-a-folder"
+    not_a_folder.write_text("a file where the cache folder should be")
+    monkeypatch.setenv("ASWAP_BYTEPLUS_CACHE", str(not_a_folder / "byteplus-cache.json"))
+
+    byteplus = read_other_agents()["byteplus"]
+
+    assert byteplus["status"] == "ok"
+    assert byteplus["primary"]["usedPercent"] == 42.43216567164179
+
+
 def test_read_other_agents_includes_byteplus(executable):
     executable("arkcli", _arkcli_script(f"""
         import json
