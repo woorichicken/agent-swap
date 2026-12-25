@@ -278,6 +278,11 @@ class SwitchTransaction:
     original_email: str
     config_path: Path
     completed_steps: list[str] = field(default_factory=list)
+    started_steps: list[str] = field(default_factory=list)
+
+    def begin_step(self, step: str) -> None:
+        """Record that a step's write is about to start."""
+        self.started_steps.append(step)
 
     def record_step(self, step: str) -> None:
         """Record a completed step."""
@@ -308,6 +313,15 @@ class SwitchTransaction:
                 switcher._logger.error(f"Failed to rollback step {step}: {e}")
                 success = False
         return success
+
+    def rollback_interrupted(self, switcher: ClaudeAccountSwitcher) -> bool:
+        """Rollback after Ctrl-C, including the step it landed in.
+
+        That step's write may or may not have reached the disk; putting the
+        original back is right either way.
+        """
+        self.completed_steps = list(self.started_steps)
+        return self.rollback(switcher)
 
 
 def get_timestamp() -> str:

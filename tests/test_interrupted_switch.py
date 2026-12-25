@@ -219,3 +219,222 @@ class TestApiKeyWriteThatFailsHalfWay:
             switcher._perform_switch("2", emit_output=False)
 
         assert self._keychain(CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE) == KEY_1
+
+
+@pytest.mark.parametrize("platform", [Platform.LINUX, Platform.MACOS])
+@pytest.mark.parametrize("force", [False, True], ids=["switch", "direct"])
+class TestCtrlCDuringASwitch:
+    """The login, the config and the active account go back together."""
+
+    @staticmethod
+    def _state(switcher) -> dict:
+        order = switcher._get_sequence_data()
+        return {
+            "live login": switcher._read_credentials(),
+            "config": json.loads(get_global_config_path().read_text()),
+            "active": order["activeAccountNumber"],
+            "accounts": order["accounts"],
+            "stored": [_stored(switcher, num) for num in EMAILS],
+        }
+
+    @staticmethod
+    def _interrupt_once_written(switcher, monkeypatch, step: str) -> None:
+        """Ctrl-C arrives when the step's write is on disk but has not returned."""
+        config_path = switcher._get_claude_config_path()
+        write_login, write_json = switcher._write_credentials, switcher._write_json
+        pending = [step]
+
+        def landed(now: str) -> None:
+            if now in pending:
+                pending.remove(now)
+                raise KeyboardInterrupt
+
+        def login(*args, **kwargs):
+            write_login(*args, **kwargs)
+            landed("login")
+
+        def as_json(path, data):
+            write_json(path, data)
+            if path == config_path:
+                landed("config")
+            elif path == switcher.sequence_file and data["activeAccountNumber"] == 2:
+                landed("active account")
+
+        monkeypatch.setattr(switcher, "_write_credentials", login)
+        monkeypatch.setattr(switcher, "_write_json", as_json)
+
+    @pytest.mark.parametrize("step", ["login", "config", "active account"])
+    def test_everything_is_as_before_the_switch(
+        self, temp_home: Path, monkeypatch, platform, force, step
+    ):
+        switcher = _on_account_1(platform, LOGIN_1, LOGIN_2)
+        before = self._state(switcher)
+        self._interrupt_once_written(switcher, monkeypatch, step)
+
+        with pytest.raises(KeyboardInterrupt):
+            switcher._perform_switch("2", emit_output=False, force_activate=force)
+
+        assert self._state(switcher) == before
+
+    def test_the_next_switch_works(
+        self, temp_home: Path, monkeypatch, platform, force
+    ):
+        switcher = _on_account_1(platform, LOGIN_1, LOGIN_2)
+        self._interrupt_once_written(switcher, monkeypatch, "login")
+        with pytest.raises(KeyboardInterrupt):
+            switcher._perform_switch("2", emit_output=False, force_activate=force)
+        assert _live_email() == EMAILS["1"]
+        assert "refresh-1" in switcher._read_credentials()
+
+        switcher._perform_switch("2", emit_output=False, force_activate=force)
+
+        assert _live_email() == EMAILS["2"]
+        assert "refresh-2" in switcher._read_credentials()
+        assert [_stored(switcher, num) for num in EMAILS] == [LOGIN_1, LOGIN_2]
+
+    def test_control_ctrl_c_before_the_first_write_changes_nothing(
+        self, temp_home: Path, monkeypatch, platform, force
+    ):
+        switcher = _on_account_1(platform, LOGIN_1, LOGIN_2)
+        before = self._state(switcher)
+
+        def interrupted(*_args, **_kwargs):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(switcher, "_read_target_credentials", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            switcher._perform_switch("2", emit_output=False, force_activate=force)
+
+        assert self._state(switcher) == before
+
+    def test_control_an_ordinary_error_is_still_rolled_back(
+        self, temp_home: Path, monkeypatch, platform, force
+    ):
+        switcher = _on_account_1(platform, LOGIN_1, LOGIN_2)
+        before = self._state(switcher)
+        config_path = switcher._get_claude_config_path()
+        write_json = switcher._write_json
+
+        def fail_on_config(path, data):
+            if path == config_path:
+                raise OSError("No space left on device")
+            write_json(path, data)
+
+        monkeypatch.setattr(switcher, "_write_json", fail_on_config)
+        with pytest.raises((ClaudeSwitchError, OSError), match="No space left"):
+            switcher._perform_switch("2", emit_output=False, force_activate=force)
+
+        assert self._state(switcher) == before
+
+    def test_control_an_undisturbed_switch_lands(
+        self, temp_home: Path, platform, force
+    ):
+        switcher = _on_account_1(platform, LOGIN_1, LOGIN_2)
+
+        switcher._perform_switch("2", emit_output=False, force_activate=force)
+
+        assert _live_email() == EMAILS["2"]
+        assert switcher._get_sequence_data()["activeAccountNumber"] == 2
+
+
+@pytest.mark.parametrize("platform", [Platform.LINUX, Platform.MACOS])
+class TestAFailedFirstSwitch:
+    """What did not exist before the switch does not exist after it failed."""
+
+    @staticmethod
+    def _without(missing: str, platform: Platform, target: str):
+        switcher = _on_account_1(platform, LOGIN_1, target, live=_login("unsaved"))
+        order = switcher._get_sequence_data()
+        order["activeAccountNumber"] = None
+        switcher._write_json(switcher.sequence_file, order)
+        config_path = get_global_config_path()
+        config_path.write_text(json.dumps({"theme": "dark"}))
+        if missing in ("config", "both"):
+            config_path.unlink()
+        if missing in ("login", "both"):
+            switcher._store._clear_oauth_credential()
+        return switcher
+
+    @staticmethod
+    def _state(switcher) -> dict:
+        path = get_global_config_path()
+        config = json.loads(path.read_text()) if path.exists() else None
+        if config is not None:
+            # Which keys the user approved is not part of a login.
+            config.pop("customApiKeyResponses", None)
+        return {
+            "live login": switcher._read_credentials(),
+            "config": config,
+            "active": switcher._get_sequence_data()["activeAccountNumber"],
+        }
+
+    @staticmethod
+    def _switch(switcher) -> None:
+        switcher._perform_switch(
+            "2", emit_output=False, provenance={"live": None, "resolved": None}
+        )
+
+    @pytest.mark.parametrize("missing", ["login", "config", "both"])
+    @pytest.mark.parametrize("target", [LOGIN_2, KEY_2], ids=["to-login", "to-key"])
+    @pytest.mark.parametrize("step", ["login", "config", "active account"])
+    def test_ctrl_c(self, temp_home: Path, monkeypatch, platform, missing, target, step):
+        switcher = self._without(missing, platform, target)
+        before = self._state(switcher)
+        TestCtrlCDuringASwitch._interrupt_once_written(switcher, monkeypatch, step)
+
+        with pytest.raises(KeyboardInterrupt):
+            self._switch(switcher)
+
+        assert self._state(switcher) == before
+
+    @pytest.mark.parametrize("missing", ["login", "config", "both"])
+    def test_an_ordinary_error(self, temp_home: Path, monkeypatch, platform, missing):
+        switcher = self._without(missing, platform, LOGIN_2)
+        before = self._state(switcher)
+        write_json = switcher._write_json
+
+        def fail_on_the_list(path, data):
+            if path == switcher.sequence_file:
+                raise OSError("No space left on device")
+            write_json(path, data)
+
+        monkeypatch.setattr(switcher, "_write_json", fail_on_the_list)
+        with pytest.raises(OSError, match="No space left"):
+            self._switch(switcher)
+
+        assert self._state(switcher) == before
+
+    def test_control_a_config_claude_code_wrote_since_stays(
+        self, temp_home: Path, monkeypatch, platform
+    ):
+        switcher = self._without("config", platform, LOGIN_2)
+        config_path, write_json = get_global_config_path(), switcher._write_json
+
+        def claude_code_starts(path, data):
+            write_json(path, data)
+            if path == config_path:
+                config_path.write_text(json.dumps({**data, "numStartups": 1}))
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(switcher, "_write_json", claude_code_starts)
+        with pytest.raises(KeyboardInterrupt):
+            self._switch(switcher)
+
+        assert json.loads(config_path.read_text())["numStartups"] == 1
+
+    def test_a_shared_login_saved_since_stays(
+        self, temp_home: Path, monkeypatch, platform
+    ):
+        switcher = self._without("login", platform, LOGIN_2)
+        write_login = switcher._write_credentials
+
+        def another_tool_logs_in(credentials):
+            write_login(credentials)
+            write_login(json.dumps({**json.loads(credentials), **SHARED_MCP}))
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(switcher, "_write_credentials", another_tool_logs_in)
+        with pytest.raises(KeyboardInterrupt):
+            self._switch(switcher)
+
+        assert json.loads(switcher._read_credentials()) == SHARED_MCP

@@ -351,6 +351,11 @@ def _sweep_legacy_keyring(usernames: list[str], removed_items: list[str]) -> Non
 
 
 
+CONFIG_KEYS_A_SWITCH_WRITES = frozenset(
+    {"oauthAccount", "customApiKeyResponses", "primaryApiKey"}
+)
+
+
 class ClaudeAccountSwitcher:
     """Multi-account switcher for Claude Code."""
 
@@ -781,6 +786,17 @@ class ClaudeAccountSwitcher:
         # and would answer for a login that is not the one being added.
         key = (self._read_json(get_global_config_path()) or {}).get("primaryApiKey")
         return key if isinstance(key, str) else ""
+
+    def _remove_new_config(self, config_path: Path, activated: dict) -> None:
+        """Delete the config a failed switch created where there was none.
+
+        One that holds more than the switch writes is Claude Code's by now.
+        """
+        made = self._read_json(config_path)
+        if made is not None and (
+            made == activated or made.keys() <= CONFIG_KEYS_A_SWITCH_WRITES
+        ):
+            config_path.unlink()
 
     def _write_credentials(self, credentials: str) -> None:
         self._store._write_credentials(credentials)
@@ -7404,6 +7420,7 @@ class ClaudeAccountSwitcher:
 
                 creds_written = False
                 config_written = False
+                writing = "credentials"
                 try:
                     try:
                         self._write_credentials(
@@ -7437,6 +7454,7 @@ class ClaudeAccountSwitcher:
                     # `_get_current_account()` None. So keep upstream's
                     # behaviour and stop it being LOSSY: the bytes survive next
                     # to the config, named, and the switch still lands.
+                    writing = "config"
                     existing_config = (
                         self._read_json(config_path) if config_path.exists() else None
                     )
@@ -7457,10 +7475,30 @@ class ClaudeAccountSwitcher:
                         self._write_json(config_path, target_config_data)
                     config_written = True
 
+                    writing = "sequence"
                     data["activeAccountNumber"] = int(target_account)
                     data["lastUpdated"] = get_timestamp()
                     self._write_json(self.sequence_file, data)
-                except Exception:
+                except (Exception, KeyboardInterrupt) as error:
+                    if isinstance(error, KeyboardInterrupt):
+                        # The write it landed in may have reached the disk.
+                        creds_written = True
+                        config_written = writing != "credentials"
+                        if writing == "sequence":
+                            data["activeAccountNumber"] = active_account
+                            try:
+                                self._write_json(self.sequence_file, data)
+                            except Exception as e:
+                                self._logger.error(
+                                    f"Failed to rollback the active account: {e}"
+                                )
+                    if rollback_config_text is None and creds_written:
+                        try:
+                            self._remove_new_config(config_path, target_config_data)
+                        except Exception as e:
+                            self._logger.error(
+                                f"Failed to remove the new config: {e}"
+                            )
                     if config_written and rollback_config_text is not None:
                         try:
                             # By rename, never in place: a running Claude Code
@@ -7471,9 +7509,12 @@ class ClaudeAccountSwitcher:
                             self._logger.error(
                                 f"Failed to rollback config: {e}"
                             )
-                    if creds_written and rollback_creds is not None:
+                    if creds_written:
                         try:
-                            self._write_credentials(rollback_creds)
+                            if rollback_creds:
+                                self._write_credentials(rollback_creds)
+                            else:
+                                self._store._withdraw_credentials(target_creds)
                         except Exception as e:
                             self._logger.error(
                                 f"Failed to rollback credentials: {e}"
@@ -7685,6 +7726,7 @@ class ClaudeAccountSwitcher:
                     )
 
                 # Step 3: Activate target account - credentials
+                transaction.begin_step("credentials_written")
                 try:
                     self._write_credentials(
                         self._prepare_credentials_for_activation(
@@ -7712,6 +7754,7 @@ class ClaudeAccountSwitcher:
                 # assignment` with no salvage copy, losing the user's torn
                 # config for good. Absent/unreadable both fall to the same
                 # salvage-then-replace the direct-activation branch uses.
+                transaction.begin_step("config_written")
                 current_config_data = self._read_json(config_path)
                 if current_config_data is not None:
                     current_config_data["oauthAccount"] = oauth_section
@@ -7726,6 +7769,7 @@ class ClaudeAccountSwitcher:
                 self._logger.info("Updated config file")
 
                 # Step 5: Update sequence state
+                transaction.begin_step("sequence_updated")
                 data["activeAccountNumber"] = int(target_account)
                 data["lastUpdated"] = get_timestamp()
                 self._write_json(self.sequence_file, data)
@@ -7734,6 +7778,15 @@ class ClaudeAccountSwitcher:
                 self._logger.info(
                     f"Switched from account {current_account} to {target_account}"
                 )
+
+            except KeyboardInterrupt:
+                self._logger.error("Switch interrupted, attempting rollback")
+                if not transaction.rollback_interrupted(self) and emit_output:
+                    warning(
+                        "The switch was interrupted and could not be fully "
+                        "undone. Manual recovery may be needed."
+                    )
+                raise
 
             except Exception as e:
                 self._logger.error(f"Switch failed: {e}, attempting rollback")

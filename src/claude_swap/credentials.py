@@ -847,6 +847,29 @@ class CredentialStore:
             self._write_oauth_credentials(credentials)
             self._clear_managed_key()
 
+    def _withdraw_credentials(self, written: str) -> None:
+        """Undo :meth:`_write_credentials` where there was no login before.
+
+        Does nothing unless the live login is still ``written``. Shared fields
+        another tool changed since then stay.
+        """
+        live = self._read_credentials()
+        if not live:
+            return
+        if looks_like_api_key(written):
+            if live == written.strip():
+                self._clear_managed_key()
+            return
+        ours, now = _credential_object(written) or {}, _credential_object(live) or {}
+        login = ours.get("claudeAiOauth")
+        if live != written and (not login or now.get("claudeAiOauth") != login):
+            return
+        shared = shared_credential_fields(live)
+        if shared and shared != shared_credential_fields(written):
+            self._write_oauth_credentials(json.dumps(shared))
+        else:
+            self._clear_oauth_credential()
+
     def _write_managed_credentials(self, api_key: str) -> None:
         """Activate a managed API key, then clear OAuth (mutual exclusion).
 
