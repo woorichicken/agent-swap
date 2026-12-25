@@ -21,6 +21,7 @@ from pathlib import Path
 
 from claude_swap.exceptions import ConfigError
 from claude_swap.fsutil import atomic_write_text
+from claude_swap.locking import FileLock
 from claude_swap.models import get_timestamp
 
 SCHEMA_VERSION = 1
@@ -42,6 +43,7 @@ class MappingStore:
 
     def __init__(self, backup_dir: Path):
         self.path = Path(backup_dir) / "mappings.json"
+        self._lock_path = Path(backup_dir) / ".mappings.lock"
 
     def load(self) -> dict[str, dict]:
         """Return the normalized-path → entry map (empty on missing/corrupt)."""
@@ -88,24 +90,32 @@ class MappingStore:
 
     def set(self, path: str | Path, email: str, org_uuid: str) -> None:
         """Upsert a mapping for ``path`` and persist atomically."""
-        mappings = self._load_for_write()
-        mappings[normalize_path(path)] = {
-            "email": email,
-            "organizationUuid": org_uuid or "",
-            "added": get_timestamp(),
-        }
-        self._write(mappings)
+        with FileLock(self._lock_path):
+            mappings = self._load_for_write()
+            mappings[normalize_path(path)] = {
+                "email": email,
+                "organizationUuid": org_uuid or "",
+                "added": get_timestamp(),
+            }
+            self._write(mappings)
 
     def remove(self, path: str | Path) -> bool:
         """Delete the mapping for ``path``; return whether one was removed."""
-        mappings = self._load_for_write()
-        if mappings.pop(normalize_path(path), None) is None:
-            return False
-        self._write(mappings)
-        return True
+        with FileLock(self._lock_path):
+            mappings = self._load_for_write()
+            if mappings.pop(normalize_path(path), None) is None:
+                return False
+            self._write(mappings)
+            return True
 
     def prune_account(self, email: str, org_uuid: str) -> int:
         """Drop every mapping pointing at (email, org_uuid). Return count removed."""
+        if not self.path.exists():
+            return 0
+        with FileLock(self._lock_path):
+            return self._prune_account_locked(email, org_uuid)
+
+    def _prune_account_locked(self, email: str, org_uuid: str) -> int:
         mappings = self.load()
         org = org_uuid or ""
         doomed = [

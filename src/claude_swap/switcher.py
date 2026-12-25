@@ -984,6 +984,18 @@ class ClaudeAccountSwitcher:
             config_file.unlink()
         self._delete_session_profile(account_num, email)
 
+    def map_directory(self, path: str, email: str, org_uuid: str) -> None:
+        """Map ``path`` to an account, unless the account is gone by now."""
+        from claude_swap.mappings import MappingStore
+
+        with FileLock(self.lock_file):
+            data = self._get_sequence_data() or {}
+            if self._find_account_slot(data, email, org_uuid) is None:
+                raise AccountNotFoundError(
+                    f"{email} was removed meanwhile; nothing was mapped"
+                )
+            MappingStore(self.backup_dir).set(path, email, org_uuid)
+
     def _prune_mappings(self, email: str, org_uuid: str) -> None:
         """Drop directory mappings for an identity that no longer has a slot.
 
