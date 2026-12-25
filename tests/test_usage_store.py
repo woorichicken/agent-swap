@@ -2014,3 +2014,29 @@ class TestAResponseWithoutAnyWindow:
         entry = store.entries(IDENT)["1"]
         assert entry.last_good is None
         assert entry.last_error is None
+
+
+class TestAReadingAdoptedDuringAFetch:
+    NEWER = {"five_hour": {"pct": 80.0}, "seven_day": {"pct": 10.0}}
+
+    def test_the_older_fetch_does_not_replace_it(self, store, clock):
+        claims = store.reserve(["1"], IDENT, respect_plans=True)
+        clock.advance(20)
+        store.adopt({"1": (self.NEWER, 5.0)}, IDENT)
+        clock.advance(5)
+
+        assert store.record({"1": FetchRecord(usage=USAGE)}, IDENT, claims) == {"1"}
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.last_good == self.NEWER
+        assert entry.age_s == 10.0
+        assert not entry.claimed(clock.now)
+
+    def test_a_fetch_begun_after_it_replaces_it(self, store, clock):
+        store.adopt({"1": (self.NEWER, 200.0)}, IDENT)
+        claims = store.reserve(["1"], IDENT, respect_plans=True)
+        clock.advance(5)
+
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT, claims)
+
+        assert store.entries(IDENT)["1"].last_good == USAGE

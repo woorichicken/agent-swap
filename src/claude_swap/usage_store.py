@@ -1155,6 +1155,9 @@ class UsageStore:
         def apply(num: str, row: dict) -> None:
             accepted.add(num)
             rec = outcomes[num]
+            began_at = (
+                _num_or_none(row.get("lastAttemptAt")) if claims is not None else None
+            )
             row["claimId"] = None
             row["claimUntil"] = 0.0
             if rec.sentinel is not None:
@@ -1170,8 +1173,16 @@ class UsageStore:
                 rec = replace(rec, error="bad-response")
                 row["authDeadStrikes"] = 0
             if rec.error is None:
-                row["lastGood"] = rec.usage
-                row["fetchedAt"] = now
+                measured_at = _num_or_none(row.get("fetchedAt"))
+                # A reading adopted while this request was in flight.
+                superseded = (
+                    began_at is not None
+                    and measured_at is not None
+                    and began_at < measured_at <= now
+                )
+                if not superseded:
+                    row["lastGood"] = rec.usage
+                    row["fetchedAt"] = now
                 # Replace the old, possibly due plan in the outcome transaction
                 # so no collector can slip into a record→replan gap.
                 plan = plans.get(num) if plans is not None else None
@@ -1181,7 +1192,8 @@ class UsageStore:
                 row["lastError"] = None
                 # A confirmed probe rejection's Retry-After is a deadline no
                 # collector may fetch before (see _rejection_backoff_until).
-                row["backoffUntil"] = _rejection_backoff_until(rec.usage, now)
+                if not superseded:
+                    row["backoffUntil"] = _rejection_backoff_until(rec.usage, now)
                 row["rejectedFingerprint"] = None
                 row["authDeadStrikes"] = 0  # a success proves the token is alive
             else:
