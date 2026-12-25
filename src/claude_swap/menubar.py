@@ -936,7 +936,12 @@ def run(switcher) -> int:
             self._codex_account_usage = codex_accounts.read_all_usage()
 
         def _note_codex_stuck(self, at_threshold):
-            """Say once per stretch that Codex is at the line with nowhere to go."""
+            """Say once per stretch that Codex is at the line with nowhere to go.
+
+            An unread usage (None) neither starts nor ends a stretch.
+            """
+            if at_threshold is None:
+                return
             if not at_threshold:
                 self._codex_stuck_noted = False
                 return

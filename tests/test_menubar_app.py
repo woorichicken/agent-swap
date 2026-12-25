@@ -353,3 +353,31 @@ def test_a_line_set_while_auto_switch_is_off_starts_nothing(engines, app, accoun
     app.on_sync_tick(None)
 
     assert engines == []
+
+
+CODEX_FULL = {"status": "ok", "windows": [{"label": "5h", "usedPercent": 100}]}
+CODEX_LOW = {"status": "ok", "windows": [{"label": "5h", "usedPercent": 10}]}
+CODEX_UNREAD = {"status": "unavailable", "reason": "HTTP 503"}
+
+
+@pytest.mark.parametrize("between, notices", [
+    (CODEX_FULL, 1), (CODEX_UNREAD, 1), (CODEX_LOW, 2),
+])
+def test_codex_at_its_limit_is_said_once_per_stretch(
+    codex_logins, app, gui, monkeypatch, between, notices,
+):
+    readings = iter([CODEX_FULL, between, CODEX_FULL])
+
+    def read_all_usage():
+        reading = next(readings)
+        return {1: reading, 2: CODEX_UNREAD}
+
+    monkeypatch.setattr(codex_accounts, "read_all_usage", read_all_usage)
+    app.settings.codex_auto_switch_enabled = True
+
+    for _ in range(3):
+        app._refresh_codex_account_usage()
+        app.on_sync_tick(None)
+
+    said = [n for n in gui.notifications if "no saved login has room" in n[2]]
+    assert len(said) == notices

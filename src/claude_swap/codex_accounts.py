@@ -493,13 +493,16 @@ def pick_auto_target(
     return min(candidates)[1] if candidates else None
 
 
-def live_at_threshold(usage_by_number: dict[int, dict], threshold: float) -> bool:
+def live_at_threshold(usage_by_number: dict[int, dict], threshold: float) -> bool | None:
+    """Whether the live login is at the line; None when its usage was not read."""
     live = live_identity()
-    live_slot = _slot_for(live, list_slots()) if live is not None else None
+    if live is None:
+        return None
+    live_slot = _slot_for(live, list_slots())
     if live_slot is None:
         return False
     peak = _peak_percent(usage_by_number.get(live_slot.number))
-    return peak is not None and peak >= threshold
+    return None if peak is None else peak >= threshold
 
 
 def _auto_choice(
