@@ -1196,6 +1196,64 @@ class TestRowsAfterTheNumbersMoved:
 
 
 @pytest.mark.asyncio
+class TestCursorFollowsTheAccount:
+    async def _highlight_second(self, pilot, fake, *, watch: bool):
+        await settle(pilot)
+        for key in ("w", "s") if watch else ("s",):
+            await pilot.press(key)
+            await pilot.pause()
+        await pilot.press("down")
+        await pilot.pause()
+
+    async def _roster_changes(self, pilot, change) -> None:
+        change()
+        pilot.app.request_refresh()
+        await settle(pilot)
+
+    def _fake(self, tmp_path):
+        return FakeSwitcher(
+            [make_account(1, active=True), make_account(2), make_account(3)], tmp_path
+        )
+
+    @pytest.mark.parametrize("watch", [False, True])
+    async def test_enter_acts_on_the_same_account_after_an_earlier_one_goes(
+        self, tmp_path, watch
+    ):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await self._highlight_second(pilot, fake, watch=watch)
+            await self._roster_changes(pilot, lambda: fake._accounts.pop(0))
+            await pilot.press("enter")
+            await settle(pilot)
+            assert [c for c in fake.calls if c[0] == "switch_to"] == [("switch_to", "2")]
+
+    @pytest.mark.parametrize("watch", [False, True])
+    async def test_enter_does_nothing_when_the_highlighted_account_goes(
+        self, tmp_path, watch
+    ):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await self._highlight_second(pilot, fake, watch=watch)
+            await self._roster_changes(pilot, lambda: fake._accounts.pop(1))
+            await pilot.press("enter")
+            await settle(pilot)
+            assert not any(c[0] == "switch_to" for c in fake.calls)
+
+    async def test_enter_follows_the_account_to_its_new_number(self, tmp_path):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await self._highlight_second(pilot, fake, watch=False)
+            await self._roster_changes(
+                pilot, lambda: fake.exchange_numbers("2", "3"))
+            await pilot.press("enter")
+            await settle(pilot)
+            assert [c for c in fake.calls if c[0] == "switch_to"] == [("switch_to", "3")]
+
+
+@pytest.mark.asyncio
 class TestWatchScreen:
     def _fake(self, tmp_path):
         return FakeSwitcher(

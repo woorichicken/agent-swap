@@ -26,6 +26,7 @@ from textual.screen import Screen
 from textual.widgets import Footer, ListView, Static
 
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
+from claude_swap.snapshot_source import account_identity
 from claude_swap.tui.widgets import AccountItem, AccountsPanel, MenuItem
 
 if TYPE_CHECKING:
@@ -222,7 +223,7 @@ class AccountListScreen(Screen):
 
     def __init__(self) -> None:
         super().__init__()
-        self._numbers: list[str] = []
+        self._rows: list[tuple[str, tuple[str, str, str]]] = []
         self._stamps: dict[str, float | None] = {}
 
     def compose(self) -> ComposeResult:
@@ -237,16 +238,19 @@ class AccountListScreen(Screen):
         if snap is None:
             return
         listview = self.query_one("#accounts", ListView)
-        numbers = [acc.number for acc in snap.accounts]
-        if numbers != self._numbers:
-            first_build = not self._numbers
-            previous = listview.index
+        rows = [(acc.number, account_identity(acc)) for acc in snap.accounts]
+        if rows != self._rows:
+            first_build = not self._rows
+            highlighted = listview.highlighted_child
+            previous = (
+                highlighted.account if isinstance(highlighted, AccountItem) else None
+            )
             await listview.clear()
             await listview.extend(AccountItem(acc) for acc in snap.accounts)
-            self._numbers = numbers
+            self._rows = rows
             listview.index = (
                 self._index_after_build(snap, first_build, previous)
-                if numbers
+                if rows
                 else None
             )
         else:
@@ -255,12 +259,28 @@ class AccountListScreen(Screen):
         self._flash_updated(snap, listview)
 
     def _index_after_build(
-        self, snap: AccountsSnapshot, first_build: bool, previous: int | None
+        self,
+        snap: AccountsSnapshot,
+        first_build: bool,
+        previous: AccountSnapshot | None,
     ) -> int | None:
-        """Where the cursor lands after the list is (re)built."""
+        """Where the cursor lands after the list is (re)built.
+
+        It follows the highlighted account; when that account is gone there is
+        no cursor, so Enter cannot act on a neighbour.
+        """
         if first_build:
             return self._active_index(snap)
-        return min(previous or 0, len(snap.accounts) - 1)
+        if previous is None:
+            return None
+        return next(
+            (
+                i
+                for i, acc in enumerate(snap.accounts)
+                if account_identity(acc) == account_identity(previous)
+            ),
+            None,
+        )
 
     def _active_index(self, snap: AccountsSnapshot) -> int:
         return next(
@@ -373,7 +393,10 @@ class WatchScreen(AccountListScreen):
         return True
 
     def _index_after_build(
-        self, snap: AccountsSnapshot, first_build: bool, previous: int | None
+        self,
+        snap: AccountsSnapshot,
+        first_build: bool,
+        previous: AccountSnapshot | None,
     ) -> int | None:
         if not self._selecting:
             return None  # monitor mode: no cursor at all
