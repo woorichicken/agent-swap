@@ -4220,6 +4220,15 @@ class ClaudeAccountSwitcher:
                 slot = self._get_next_account_number()
             label = "api-key" if is_api_key else "setup-token"
             email = f"{label}-{slot}@token.local"
+            holder = self._find_account_slot(
+                self._get_sequence_data() or {}, email, ""
+            )
+            if holder not in (None, str(slot)):
+                raise ConfigError(
+                    f"The default name for slot {slot} ({email}) already belongs "
+                    f"to Account-{holder}. Nothing was changed. Name the new "
+                    "account with --email."
+                )
 
         # Don't silently overwrite/convert an existing account of the other kind:
         # identity is matched on (email, org) only, so an api-key and an OAuth
