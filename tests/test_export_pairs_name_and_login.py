@@ -92,6 +92,18 @@ def with_profile(_with_profile):  # noqa: F811
     return _with_profile
 
 
+@pytest.mark.parametrize("in_profile, expected", [
+    (REFRESHED_2, "access-refreshed-2"),
+    (_login("older-2", 500), "access-stored-2"),
+], ids=["refreshed-by-the-session", "control-older"])
+def test_the_newest_login_is_exported(temp_home, with_profile, in_profile, expected):
+    profile = with_profile._session_dir("2", EMAIL_2)
+    (profile / ".credentials.json").write_text(in_profile)
+
+    export_accounts(with_profile, str(temp_home / "out.cswap"))
+
+    assert _exported(temp_home / "out.cswap")[EMAIL_2] == expected
+    assert with_profile._read_account_credentials("2", EMAIL_2) == STORED_2
 
 
 def test_control_a_missing_login_is_skipped(temp_home, capsys):

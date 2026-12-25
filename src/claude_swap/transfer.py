@@ -26,6 +26,7 @@ from claude_swap.json_output import usage_from_json
 from claude_swap.locking import FileLock
 from claude_swap.models import Platform, get_timestamp, normalize_alias
 from claude_swap.oauth import credential_fingerprint
+from claude_swap.session import read_session_identity
 
 if TYPE_CHECKING:
     from claude_swap.switcher import ClaudeAccountSwitcher
@@ -301,6 +302,10 @@ def _collect_accounts(
                     "(a locked Keychain or a file permission) — nothing was "
                     "exported, so an earlier export file is unchanged"
                 )
+            # A session renews its own copy, which spends the stored one.
+            renewed = switcher._session_profile_ahead(num, email, org_uuid)
+            if renewed and read_session_identity(switcher._session_dir(num, email)):
+                creds_text = renewed
             config_text = switcher._read_account_config(num, email)
             if not creds_text or not config_text:
                 if explicit_account:
