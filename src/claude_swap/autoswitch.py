@@ -92,6 +92,9 @@ _SYSTEMIC_MESSAGES = {
 # Insertion order IS the precedence order, so the remedy and its rank cannot
 # drift apart.
 _SYSTEMIC_STATUSES = tuple(_SYSTEMIC_MESSAGES)
+# stash-unreadable has no entry: a keychain that failed to answer once looks
+# the same as a locked one.
+_NEEDS_PERSON = {"store-unmirrored": True, "invalid_client": True, "consume-busy": False}
 
 # Freshen targets whose access token expires within this window: twice Claude
 # Code's own 5-minute refresh buffer, so its post-lock "abort refresh if not
@@ -450,6 +453,9 @@ class ErrorEvent(AutoSwitchEvent):
     kind: ClassVar[str] = "error"
     message: str
     transient: bool = True
+    # True: only a person can clear it. False: it clears itself. None: not
+    # known from here. For the surfaces in this process, not in the JSON.
+    needs_person: bool | None = None
 
     def _fields(self) -> dict:
         return {"message": self.message, "transient": self.transient}
@@ -1737,6 +1743,7 @@ class AutoSwitchEngine:
                     if systemic
                     else "could not freshen any candidate (network?)",
                     transient=True,
+                    needs_person=_NEEDS_PERSON.get(systemic) if systemic else False,
                 )
             )
             return TickOutcome.ERROR

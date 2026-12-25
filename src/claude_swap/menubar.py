@@ -64,6 +64,8 @@ def threshold_choices(current: float | None) -> list[float]:
     return sorted(choices)
 TITLE_PCT_CHOICES: tuple[str, ...] = ("off", "5h", "7d", "both")
 SWITCH_HISTORY_LIMIT = 10
+UNEXPLAINED_ERROR = "unexplained"
+UNEXPLAINED_ERRORS_TO_TELL = 3
 NOTIFICATION_BUNDLE_ID = "com.claude-swap.menubar"
 
 
@@ -816,6 +818,8 @@ def run(switcher) -> int:
             # background thread while enabled.
             self._engine = None
             self._engines_running = 0  # a stopped one still finishes its tick
+            self._told_engine_errors: set[str] = set()
+            self._unexplained_errors = 0
             self._core_settings_mtime: int | None = None
             self._engine_events: list = []
             self._codex_notes: list[str] = []
@@ -1127,6 +1131,22 @@ def run(switcher) -> int:
             with self._event_lock:
                 self._engine_events.append(event)
 
+        def _is_new_engine_problem(self, ev) -> bool:
+            """Whether to tell the user: once per cause only they can clear,
+            and once for errors of unknown cause that keep coming (their text
+            may carry a PID or a path, so it cannot tell causes apart)."""
+            if ev.needs_person is False:
+                return False
+            cause = ev.message if ev.needs_person else UNEXPLAINED_ERROR
+            if not ev.needs_person:
+                self._unexplained_errors += 1
+                if self._unexplained_errors < UNEXPLAINED_ERRORS_TO_TELL:
+                    return False
+            if cause in self._told_engine_errors:
+                return False
+            self._told_engine_errors.add(cause)
+            return True
+
         def _drain_engine_events(self):
             with self._event_lock:
                 events, self._engine_events = self._engine_events, []
@@ -1141,10 +1161,18 @@ def run(switcher) -> int:
                         " ".join([
                             switch_notification(ev.trigger, ev.to_ref, aliases),
                             *warnings_to_show(ev.warnings)]))
+                    self._told_engine_errors.clear()
+                    self._unexplained_errors = 0
                     self.refresh_async()  # reflect the switch promptly
+                elif ev.kind == "error":
+                    if self._is_new_engine_problem(ev):
+                        rumps.notification("agent-swap", "Auto-switch problem", ev.message)
+                elif ev.kind == "no-switch":
+                    self._unexplained_errors = 0
                 elif ev.kind == "account-quarantined":
                     rumps.notification("agent-swap", "Account quarantined", ev.human())
                 elif ev.kind == "all-exhausted":
+                    self._unexplained_errors = 0
                     rumps.notification("agent-swap", "All accounts exhausted", ev.human())
                 elif ev.kind == "config-warning":
                     # e.g. an autoswitch.model name no account reports — the

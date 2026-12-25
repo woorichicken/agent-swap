@@ -788,3 +788,52 @@ def test_quit_says_why_it_waits_once_a_check_takes_long(engines, app, gui, monke
 
     assert _said(gui) == ["Quitting soon"]
     assert gui.quits == 0
+
+
+def _told(app, gui, *events) -> list[str]:
+    """What the user is told about the engine after these events."""
+    gui.notifications.clear()
+    for event in events:
+        app._on_engine_event(event)
+    app.on_sync_tick(None)
+    return [message for _, subtitle, message in gui.notifications
+            if subtitle == "Auto-switch problem"]
+
+
+def test_what_keeps_auto_switch_stuck_is_said_once(app, gui, accounts):
+    from claude_swap.autoswitch import ErrorEvent, SwitchEvent
+
+    locked = ErrorEvent(
+        message="could not freshen: unlock the keychain", needs_person=True)
+    moved = SwitchEvent(trigger="proactive", from_ref=None,
+                        to_ref={"number": 2, "email": "b@example.com"})
+
+    assert _told(app, gui, locked, locked) == [locked.message]
+    assert _told(app, gui, locked) == []
+    another = ErrorEvent(message="another cause", needs_person=True)
+    assert _told(app, gui, another) == ["another cause"]
+    assert _told(app, gui, moved, locked) == [locked.message]
+
+
+def test_a_network_drop_is_not_a_problem_to_be_told(app, gui, accounts):
+    from claude_swap.autoswitch import ErrorEvent
+
+    offline = ErrorEvent(message="could not freshen (network?)", needs_person=False)
+
+    assert _told(app, gui, *[offline] * 10) == []
+
+
+@pytest.mark.parametrize("working_check", ["no-switch", "all-exhausted"])
+def test_unexplained_errors_in_a_row_are_told_once(app, gui, accounts, working_check):
+    from claude_swap.autoswitch import AllExhaustedEvent, ErrorEvent, NoSwitchEvent
+
+    def failing(pid: int) -> ErrorEvent:
+        return ErrorEvent(message=f"held by PID {pid}")
+
+    healthy = {
+        "no-switch": NoSwitchEvent(reason="below-threshold"),
+        "all-exhausted": AllExhaustedEvent(earliest_reset_at=None),
+    }[working_check]
+
+    assert _told(app, gui, failing(1), failing(2), healthy, failing(3), failing(4)) == []
+    assert _told(app, gui, failing(5), failing(6), failing(7)) == ["held by PID 5"]
