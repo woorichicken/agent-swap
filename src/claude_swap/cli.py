@@ -1285,24 +1285,25 @@ Examples:
             from claude_swap.settings import load_settings
             threshold = load_settings(paths.get_backup_root()).threshold
             usage = codex_accounts.read_all_usage()
+            slot = None if args.dry_run else codex_accounts.auto_switch(threshold, usage)
+            if slot is not None:
+                print(f"Codex now uses login {slot.number}: {mask(slot.identity.email)}. "
+                      "Reopen Codex sessions to pick it up "
+                      "(`aswap codex recent` lists them with resume commands).")
+                return
             live = codex_accounts.live_identity()
             live_slot = next((slot for slot in codex_accounts.list_slots()
                               if live is not None and slot.identity.key == live.key), None)
             if live_slot is None:
                 print("The current Codex login is not saved; nothing to do.")
                 return
-            target = codex_accounts.pick_auto_target(usage, live_slot.number, threshold)
+            target = (codex_accounts.pick_auto_target(usage, live_slot.number, threshold)
+                      if args.dry_run else None)
             if target is None:
                 print(f"Staying on login {live_slot.number} (threshold {threshold:g}%).")
                 return
-            if args.dry_run:
-                print(f"Would switch login {live_slot.number} -> {target} "
-                      f"(threshold {threshold:g}%).")
-                return
-            slot = codex_accounts.switch(str(target))
-            print(f"Codex now uses login {slot.number}: {mask(slot.identity.email)}. "
-                  "Reopen Codex sessions to pick it up "
-                  "(`aswap codex recent` lists them with resume commands).")
+            print(f"Would switch login {live_slot.number} -> {target} "
+                  f"(threshold {threshold:g}%).")
             return
         if args.action == "recent":
             sessions = codex_accounts.recent_sessions(time.time() - args.minutes * 60)

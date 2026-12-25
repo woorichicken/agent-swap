@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import errno
 import json
 import os
@@ -778,3 +779,46 @@ def test_remove_works_when_no_chatgpt_login_is_live(codex_home, tmp_path, live):
     codex_accounts.remove("1")
 
     assert [slot.number for slot in codex_accounts.list_slots()] == [2]
+
+
+def _save_third_and_switch_to_it_midway(codex_home, tmp_path, monkeypatch) -> threading.Thread:
+    _two_saved(codex_home, tmp_path)
+    _save_from(tmp_path, _auth("third@example.com", "acct-third", "t1"))
+    return _rival_runs_after(monkeypatch, "live_identity", lambda: codex_accounts.switch("3"))
+
+
+FIRST_LOGIN_FULL = {1: {"status": "ok", "windows": [{"label": "5h", "usedPercent": 100}]},
+                    2: {"status": "ok", "windows": [{"label": "5h", "usedPercent": 0}]},
+                    3: {"status": "ok", "windows": [{"label": "5h", "usedPercent": 10}]}}
+
+
+def test_auto_switch_leaves_a_login_the_user_just_picked(codex_home, tmp_path, monkeypatch):
+    rival = _save_third_and_switch_to_it_midway(codex_home, tmp_path, monkeypatch)
+
+    with contextlib.suppress(codex_accounts.CodexAccountError):
+        codex_accounts.auto_switch(99, FIRST_LOGIN_FULL)
+    rival.join()
+
+    assert _refresh_token(codex_home / "auth.json") == "t1"
+
+
+def test_cli_auto_leaves_a_login_the_user_just_picked(codex_home, tmp_path, monkeypatch):
+    monkeypatch.setattr(codex_accounts, "read_all_usage", lambda: FIRST_LOGIN_FULL)
+    rival = _save_third_and_switch_to_it_midway(codex_home, tmp_path, monkeypatch)
+
+    with contextlib.suppress(SystemExit):
+        _run_cli(monkeypatch, "auto")
+    rival.join()
+
+    assert _refresh_token(codex_home / "auth.json") == "t1"
+
+
+def test_cli_auto_switches_when_nothing_changed(codex_home, tmp_path, monkeypatch, capsys):
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(codex_accounts, "read_all_usage",
+                        lambda: {1: _usage(100), 2: _usage(0)})
+
+    _run_cli(monkeypatch, "auto")
+
+    assert "Codex now uses login 2" in capsys.readouterr().out
+    assert _live(codex_home) == _auth(*WORK, "w1")

@@ -310,29 +310,30 @@ def _capture_until_stable(live_raw: bytes) -> None:
 def switch(target: str) -> CodexSlot:
     """Make ``target`` the live Codex login, keeping the current one's newest tokens."""
     with _auth_lock():
-        slots = list_slots()
-        destination = resolve(target, slots)
-        live_raw = _read_bytes(auth_path())
-        if live_raw is not None:
-            try:
-                live = identity_of(live_raw)
-            except CodexAccountError as exc:
-                raise CodexAccountError(
-                    f"the current auth.json cannot be saved ({exc}); refusing to overwrite it"
-                ) from exc
-            if live.key == destination.identity.key:
-                _capture_live_locked()
-                return destination
-            if _slot_for(live, slots) is None:
-                raise CodexAccountError(
-                    f"the current login ({mask_email(live.email)}) is not saved; "
-                    "run `aswap codex add` first so it is not lost"
-                )
-        if live_raw is not None:
-            _capture_until_stable(live_raw)
-        target_raw = destination.path.read_bytes()
-        identity_of(target_raw)
-        _write_private(auth_path(), target_raw)
+        return _switch_locked(resolve(target))
+
+
+def _switch_locked(destination: CodexSlot) -> CodexSlot:
+    live_raw = _read_bytes(auth_path())
+    if live_raw is not None:
+        try:
+            live = identity_of(live_raw)
+        except CodexAccountError as exc:
+            raise CodexAccountError(
+                f"the current auth.json cannot be saved ({exc}); refusing to overwrite it"
+            ) from exc
+        if live.key == destination.identity.key:
+            _capture_live_locked()
+            return destination
+        if _slot_for(live, list_slots()) is None:
+            raise CodexAccountError(
+                f"the current login ({mask_email(live.email)}) is not saved; "
+                "run `aswap codex add` first so it is not lost"
+            )
+        _capture_until_stable(live_raw)
+    target_raw = destination.path.read_bytes()
+    identity_of(target_raw)
+    _write_private(auth_path(), target_raw)
     return destination
 
 
@@ -485,19 +486,33 @@ def live_at_threshold(usage_by_number: dict[int, dict], threshold: float) -> boo
     return peak is not None and peak >= threshold
 
 
-def auto_switch(threshold: float, usage_by_number: dict[int, dict] | None = None) -> CodexSlot | None:
-    """Switch away from the live login when it hit ``threshold``. Returns the new slot."""
-    usage_by_number = read_all_usage() if usage_by_number is None else usage_by_number
+def _auto_choice(
+    usage_by_number: dict[int, dict], threshold: float,
+) -> tuple[tuple[str, str], CodexSlot] | None:
+    """The live login's key and the saved login to move to, or None to stay."""
     live = live_identity()
-    if live is None:
-        return None
-    live_slot = _slot_for(live, list_slots())
+    slots = list_slots()
+    live_slot = _slot_for(live, slots) if live is not None else None
     if live_slot is None:
         return None
-    target = pick_auto_target(usage_by_number, live_slot.number, threshold)
-    if target is None:
+    number = pick_auto_target(usage_by_number, live_slot.number, threshold)
+    target = next((slot for slot in slots if slot.number == number), None)
+    return (live_slot.identity.key, target) if target is not None else None
+
+
+def auto_switch(threshold: float, usage_by_number: dict[int, dict] | None = None) -> CodexSlot | None:
+    """Switch away from the live login when it hit ``threshold``. Returns the new slot.
+
+    Raises without switching when the logins changed after the choice was made.
+    """
+    usage_by_number = read_all_usage() if usage_by_number is None else usage_by_number
+    choice = _auto_choice(usage_by_number, threshold)
+    if choice is None:
         return None
-    return switch(str(target))
+    with _auth_lock():
+        if _auto_choice(usage_by_number, threshold) != choice:
+            raise CodexAccountError("the Codex login changed meanwhile; left it as it is")
+        return _switch_locked(choice[1])
 
 
 SESSIONS_DIRNAME = "sessions"
