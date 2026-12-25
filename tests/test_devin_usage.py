@@ -346,6 +346,7 @@ def test_only_one_read_runs_at_a_time(fake_devin):
 
 
 def test_stuck_devin_does_not_hold_up_the_other_agents(fake_devin, monkeypatch, tmp_path):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))  # the killed read leaves its folder behind
     pid_file = tmp_path / "pid"
     fake_devin(f"""
 import os, pathlib, time
