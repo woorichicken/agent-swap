@@ -19,6 +19,7 @@ from claude_swap import agent_usage, macos_keychain
 from claude_swap.exceptions import (
     AccountNotFoundError,
     ConfigError,
+    CredentialError,
     CredentialPartlyWrittenError,
     CredentialReadError,
     LockError,
@@ -48,6 +49,7 @@ from claude_swap.credentials import (  # noqa: F401  (constants re-exported for 
     SECURITY_SERVICE,
     ActiveCredentials,
     CredentialStore,
+    holds_no_login,
     looks_like_api_key,
     merge_shared_credential_fields,
     shared_credential_fields,
@@ -3744,6 +3746,17 @@ class ClaudeAccountSwitcher:
         record = data["accounts"][slot] if slot else {}
         return {key: record[key] for key in _USER_SETTING_KEYS if key in record}
 
+    @staticmethod
+    def _reject_empty_login_capture(creds: str) -> None:
+        """Guard for ``add_account``: never store a login that has no token."""
+        if holds_no_login(creds):
+            raise CredentialError(
+                "The current login has no token left (Claude Code clears it "
+                "when a refresh is rejected). Nothing was changed. Log in "
+                "again: run claude, type /login, then re-run 'cswap add'. "
+                "To use a saved account instead: cswap switch <number>."
+            )
+
     def _reject_cross_kind_collision(self, email: str, is_api_key: bool) -> None:
         """Reject registering a token whose (email, personal-org) already exists as
         the *other* kind.
@@ -3968,6 +3981,7 @@ class ClaudeAccountSwitcher:
             if not current_creds:
                 raise CredentialReadError("No credentials found for current account")
             self._reject_live_api_key_capture(current_creds)
+            self._reject_empty_login_capture(current_creds)
             current_creds = self._reject_foreign_credential_capture(
                 current_creds, current_email, current_org_uuid,
                 current_account_uuid,
@@ -4089,6 +4103,7 @@ class ClaudeAccountSwitcher:
         if not current_creds:
             raise CredentialReadError("No credentials found for current account")
         self._reject_live_api_key_capture(current_creds)
+        self._reject_empty_login_capture(current_creds)
         current_creds = self._reject_foreign_credential_capture(
             current_creds, current_email, current_org_uuid, current_account_uuid
         )

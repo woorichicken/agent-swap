@@ -306,6 +306,23 @@ def merge_shared_credential_fields(
     return json.dumps(composed)
 
 
+def holds_no_login(credentials: str) -> bool:
+    """Whether a live credential object carries no account login.
+
+    Claude Code empties both tokens in place when a refresh is rejected, and
+    leaves only the machine-shared keys behind after a logout.
+    """
+    data = _credential_object(credentials)
+    if data is None:
+        return False
+    if "claudeAiOauth" not in data:
+        return data.keys() <= SHARED_CREDENTIAL_KEYS
+    login = data["claudeAiOauth"]
+    return not isinstance(login, dict) or not (
+        login.get("accessToken") or login.get("refreshToken")
+    )
+
+
 def approved_form(api_key: str) -> str:
     """The value Claude Code stores in ``customApiKeyResponses.approved``.
 
