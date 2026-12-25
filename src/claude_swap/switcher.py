@@ -124,6 +124,9 @@ SETUP_TOKEN_SCOPES = oauth.SETUP_TOKEN_SCOPES
 # instant (request hygiene; see issue #85).
 _FETCH_STAGGER_S = 0.25
 
+# Account record fields the user sets, as opposed to what a login brings.
+_USER_SETTING_KEYS = ("alias", "disabled", "threshold", "priority")
+
 # Show a "· Xm ago" age note on displayed usage older than this. Inside the
 # serve TTL the data is current by design (that is the polling cadence), so
 # an age note there would be permanent noise.
@@ -3734,6 +3737,13 @@ class ClaudeAccountSwitcher:
                 "'cswap add-token sk-ant-...' instead of 'cswap add'."
             )
 
+    @classmethod
+    def _user_settings_of(cls, data: dict, email: str, org_uuid: str) -> dict:
+        """What the user set on an account, from whichever slot holds it."""
+        slot = cls._find_account_slot(data, email, org_uuid)
+        record = data["accounts"][slot] if slot else {}
+        return {key: record[key] for key in _USER_SETTING_KEYS if key in record}
+
     def _reject_cross_kind_collision(self, email: str, is_api_key: bool) -> None:
         """Reject registering a token whose (email, personal-org) already exists as
         the *other* kind.
@@ -4058,18 +4068,12 @@ class ClaudeAccountSwitcher:
         else:
             account_num = str(self._get_next_account_number())
 
-        # Capture any alias to carry forward before destructive cleanup below
-        # deletes the old record (same account moving slots, or refreshing in place).
-        existing_alias = None
-        if slot is not None:
-            prior = data.get("accounts", {}).get(account_num) or {}
-            if (
-                prior.get("email") == current_email
-                and prior.get("organizationUuid", "") == current_org_uuid
-            ):
-                existing_alias = prior.get("alias")
-            if migrate_from:
-                existing_alias = data["accounts"][migrate_from].get("alias") or existing_alias
+        # Read before the cleanup below deletes the old record.
+        user_settings = (
+            self._user_settings_of(data, current_email, current_org_uuid)
+            if slot is not None
+            else {}
+        )
 
         if alias is not None:
             conflict = self._alias_in_use(alias, exclude_num=account_num)
@@ -4142,10 +4146,10 @@ class ClaudeAccountSwitcher:
             "organizationUuid": organization_uuid,
             "organizationName": organization_name,
             "added": get_timestamp(),
+            **user_settings,
         }
-        carried_alias = alias if alias is not None else existing_alias
-        if carried_alias:
-            data["accounts"][account_num]["alias"] = carried_alias
+        if alias is not None:
+            data["accounts"][account_num]["alias"] = alias
         if int(account_num) not in data["sequence"]:
             data["sequence"].append(int(account_num))
             data["sequence"].sort()
@@ -4316,6 +4320,11 @@ class ClaudeAccountSwitcher:
         else:
             account_num = str(self._get_next_account_number())
 
+        # Read before the cleanup below deletes the old record.
+        user_settings = (
+            self._user_settings_of(data, email, "") if slot is not None else {}
+        )
+
         if displace_slot:
             d_num, d_email, d_org = displace_slot
             self._delete_account_files(d_num, d_email)
@@ -4350,6 +4359,7 @@ class ClaudeAccountSwitcher:
             "organizationUuid": "",
             "organizationName": "",
             "added": get_timestamp(),
+            **user_settings,
         }
         if is_api_key:
             record["kind"] = "api_key"
