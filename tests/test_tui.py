@@ -454,6 +454,29 @@ class TestSnapshotSource:
         fake._accounts = [fresh_new_stamp]
         assert source.take(store_only=True).accounts[0].usage.sentinel is None
 
+    @pytest.mark.parametrize("error, failures, still_expired", [
+        ("http-429", 3, False),
+        ("http-429", 2, True),
+        ("refresh-failed", 3, True),
+    ])
+    def test_expired_sentinel_clears_once_a_later_request_is_only_rate_limited(
+        self, tmp_path, error, failures, still_expired
+    ):
+        def entry(sentinel, last_error, count):
+            return dataclasses.replace(
+                make_usage_at(100.0, sentinel=sentinel),
+                last_error=last_error, consecutive_failures=count,
+            )
+
+        fake, source = self._source(
+            tmp_path, [make_account(1, entry=entry(USAGE_TOKEN_EXPIRED, "http-429", 2))])
+        source.take()
+        fake._accounts = [make_account(1, entry=entry(None, error, failures))]
+
+        shown = source.take().accounts[0].usage
+
+        assert shown.sentinel == (USAGE_TOKEN_EXPIRED if still_expired else None)
+
     def test_expired_sentinel_clears_on_superseding_sentinel(self, tmp_path):
         expired = make_account(
             1,
