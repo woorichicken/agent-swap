@@ -1191,3 +1191,25 @@ def test_cli_auto_says_which_usage_it_could_not_read(
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("Staying on login 1 (threshold ")
     assert lines[1:] == [f"Could not read the usage of {what}." for what in unread]
+
+
+RENEWS_BY_RUNNING = "token expired — run codex to renew it"
+RENEWS_BY_SWITCHING = "token expired — switch to it to renew"
+
+
+def test_an_expired_live_login_is_told_what_renews_it(codex_home, tmp_path, monkeypatch, capsys):
+    """Codex renews the login it is using; switching to that login changes nothing."""
+    from claude_swap import menubar
+
+    _two_saved(codex_home, tmp_path)
+    expired = {1: {"status": "token_expired"}, 2: {"status": "token_expired"}}
+    monkeypatch.setattr(codex_accounts, "read_all_usage", lambda: expired)
+
+    _run_cli(monkeypatch, "list")
+
+    live, other = capsys.readouterr().out.splitlines()[:2]
+    assert live.startswith("*") and live.endswith(RENEWS_BY_RUNNING)
+    assert other.endswith(RENEWS_BY_SWITCHING)
+    labels = [row[0] for row in menubar.codex_account_rows(expired)]
+    assert labels[0].endswith(RENEWS_BY_RUNNING)
+    assert labels[1].endswith(RENEWS_BY_SWITCHING)

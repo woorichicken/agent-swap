@@ -1358,7 +1358,8 @@ Examples:
         for slot in slots:
             active = live is not None and live.key == slot.identity.key
             marker = "*" if active else " "
-            usage_text = codex_accounts.format_usage(usage.get(slot.number), now)
+            usage_text = codex_accounts.format_usage(
+                usage.get(slot.number), now, live=active)
             print(f"{marker} {slot.number}: {mask(slot.identity.email)}"
                   f" ({slot.identity.plan or 'unknown plan'})"
                   + (f"  {usage_text}" if usage_text else ""))

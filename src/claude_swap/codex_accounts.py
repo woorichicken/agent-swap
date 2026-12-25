@@ -528,13 +528,13 @@ def readings_of(slots: list[CodexSlot], usage_by_number: dict[int, dict]) -> dic
     }
 
 
-def format_usage(usage: dict | None, now: float) -> str:
+def format_usage(usage: dict | None, now: float, *, live: bool = False) -> str:
     from claude_swap.agent_usage import _headline_window
 
     if not usage:
         return ""
     if usage.get("status") == "token_expired":
-        return "token expired — switch to it to renew"
+        return f"token expired — {'run codex to renew it' if live else 'switch to it to renew'}"
     if usage.get("status") != "ok":
         return "unavailable"
     parts = [

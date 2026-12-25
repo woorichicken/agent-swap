@@ -177,7 +177,7 @@ def codex_account_rows(
         plan = slot.identity.plan or "unknown plan"
         label = f"{slot.number}  {slot.identity.email}  ({plan})"
         usage_text = codex_accounts.format_usage(
-            readings.get(slot.number), time.time() if now is None else now)
+            readings.get(slot.number), time.time() if now is None else now, live=is_live)
         if usage_text:
             label = f"{label}  {usage_text}"
         rows.append(CodexAccountRow(label, is_live, str(slot.number), slot.identity.key))
