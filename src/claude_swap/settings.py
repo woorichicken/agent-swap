@@ -18,14 +18,18 @@ import logging
 import math
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from claude_swap.exceptions import ConfigError
+from claude_swap.exceptions import ConfigError, LockError
 from claude_swap.fsutil import atomic_write_text, publish_target
+from claude_swap.locking import FileLock
 
 SETTINGS_SCHEMA_VERSION = 1
 SETTINGS_FILENAME = "settings.json"
+WRITE_LOCK_SECONDS = 2.0  # the menu bar and the dashboard wait on their UI thread
 AUTOSWITCH_STRATEGIES = (
     "best", "weekly-first", "consume-first", "priority-consume-first",
 )
@@ -375,15 +379,16 @@ def load_usage_settings(backup_root: Path) -> UsageSettings:
 def save_settings(backup_root: Path, settings: AutoSwitchSettings) -> None:
     """Write the autoswitch section, preserving unknown keys and sections."""
     path = settings_path(backup_root)
-    raw = _read_raw(path)
-    raw["schemaVersion"] = raw.get("schemaVersion", SETTINGS_SCHEMA_VERSION)
-    section = raw.get("autoswitch")
-    if not isinstance(section, dict):
-        section = {}
-    for field, json_key in _AUTOSWITCH_KEYS.items():
-        section[json_key] = getattr(settings, field)
-    raw["autoswitch"] = section
-    atomic_write_json(path, raw)
+    with _write_lock(path):
+        raw = _read_raw(path)
+        raw["schemaVersion"] = raw.get("schemaVersion", SETTINGS_SCHEMA_VERSION)
+        section = raw.get("autoswitch")
+        if not isinstance(section, dict):
+            section = {}
+        for field, json_key in _AUTOSWITCH_KEYS.items():
+            section[json_key] = getattr(settings, field)
+        raw["autoswitch"] = section
+        atomic_write_json(path, raw)
 
 
 def setting_spec(dotted_key: str) -> SettingSpec:
@@ -466,6 +471,22 @@ def format_setting_value(value) -> str:
     return str(value)
 
 
+@contextmanager
+def _write_lock(path: Path) -> Iterator[None]:
+    """Held across read-modify-write, so two writers cannot drop each other's key."""
+    lock = FileLock(path.with_name(path.name + ".lock"), timeout=WRITE_LOCK_SECONDS)
+    try:
+        acquired = lock.acquire()
+    except (OSError, LockError) as e:
+        raise ConfigError(f"cannot lock {lock.lock_path}: {e}") from e
+    if not acquired:
+        raise ConfigError(f"cannot lock {lock.lock_path}; settings were not changed")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def _read_raw_for_write(path: Path) -> dict:
     """Raw read for the config write path: a corrupt file errors, never {}.
 
@@ -514,14 +535,15 @@ def set_setting(backup_root: Path, dotted_key: str, raw_value: str):
     spec = setting_spec(dotted_key)
     value = parse_setting_value(spec, raw_value)
     path = settings_path(backup_root)
-    raw = _read_raw_for_write(path)
-    raw["schemaVersion"] = raw.get("schemaVersion", SETTINGS_SCHEMA_VERSION)
-    section = raw.get(spec.section)
-    if not isinstance(section, dict):
-        section = {}
-    section[spec.json_key] = value
-    raw[spec.section] = section
-    atomic_write_json(path, raw)
+    with _write_lock(path):
+        raw = _read_raw_for_write(path)
+        raw["schemaVersion"] = raw.get("schemaVersion", SETTINGS_SCHEMA_VERSION)
+        section = raw.get(spec.section)
+        if not isinstance(section, dict):
+            section = {}
+        section[spec.json_key] = value
+        raw[spec.section] = section
+        atomic_write_json(path, raw)
     return value
 
 
@@ -529,15 +551,18 @@ def unset_setting(backup_root: Path, dotted_key: str) -> bool:
     """Remove one key from settings.json; False if it wasn't set (no write)."""
     spec = setting_spec(dotted_key)
     path = settings_path(backup_root)
-    raw = _read_raw_for_write(path)
-    section = raw.get(spec.section)
-    if not isinstance(section, dict) or spec.json_key not in section:
+    if not path.exists():
         return False
-    raw["schemaVersion"] = raw.get("schemaVersion", SETTINGS_SCHEMA_VERSION)
-    del section[spec.json_key]
-    if not section:
-        del raw[spec.section]
-    atomic_write_json(path, raw)
+    with _write_lock(path):
+        raw = _read_raw_for_write(path)
+        section = raw.get(spec.section)
+        if not isinstance(section, dict) or spec.json_key not in section:
+            return False
+        raw["schemaVersion"] = raw.get("schemaVersion", SETTINGS_SCHEMA_VERSION)
+        del section[spec.json_key]
+        if not section:
+            del raw[spec.section]
+        atomic_write_json(path, raw)
     return True
 
 

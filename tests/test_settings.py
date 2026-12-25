@@ -7,10 +7,12 @@ import json
 import stat
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
+from claude_swap import settings as settings_module
 from claude_swap.exceptions import ConfigError
 from claude_swap.settings import (
     SETTING_SPECS,
@@ -551,3 +553,71 @@ def test_text_in_the_other_boolean_settings_reads_as_the_default(
     settings_path(tmp_path).write_text(json.dumps({section: {key: written}}))
 
     assert getattr(load(tmp_path), field) is SETTING_SPECS[f"{section}.{key}"].default
+
+
+@pytest.mark.parametrize("change", [
+    lambda root: set_setting(root, "ui.theme", "light"),
+    lambda root: unset_setting(root, "ui.theme"),
+])
+@pytest.mark.parametrize("held", [False, True])
+def test_a_settings_lock_that_cannot_be_taken_is_a_plain_error(
+    tmp_path: Path, monkeypatch, change, held,
+):
+    set_setting(tmp_path, "ui.theme", "dark")
+    before = settings_path(tmp_path).read_bytes()
+    lock_path = tmp_path / "settings.json.lock"
+    monkeypatch.setattr(settings_module, "WRITE_LOCK_SECONDS", 0)
+    other = settings_module.FileLock(lock_path)
+    if held:
+        assert other.acquire()
+    else:
+        lock_path.unlink()
+        lock_path.mkdir()
+
+    with pytest.raises(ConfigError, match="cannot lock"):
+        change(tmp_path)
+
+    other.release()
+    assert settings_path(tmp_path).read_bytes() == before
+
+
+class TestConcurrentWriters:
+    """A second writer lands between the first one's read and its write."""
+
+    def _race(self, monkeypatch, tmp_path, first, second):
+        real_read = settings_module._read_raw_for_write
+        rivals = []
+
+        def read_then_let_a_rival_in(path):
+            raw = real_read(path)
+            if not rivals:
+                rivals.append(threading.Thread(target=second))
+                rivals[0].start()
+                rivals[0].join(timeout=0.5)
+            return raw
+
+        monkeypatch.setattr(settings_module, "_read_raw_for_write", read_then_let_a_rival_in)
+        first()
+        rivals[0].join(timeout=5)
+        assert not rivals[0].is_alive()
+
+    def test_two_sets_keep_both_values(self, tmp_path: Path, monkeypatch):
+        self._race(
+            monkeypatch, tmp_path,
+            lambda: set_setting(tmp_path, "autoswitch.threshold", "80"),
+            lambda: set_setting(tmp_path, "ui.theme", "light"),
+        )
+        raw = json.loads(settings_path(tmp_path).read_text())
+        assert raw["autoswitch"]["threshold"] == 80.0
+        assert raw["ui"]["theme"] == "light"
+
+    def test_an_unset_does_not_drop_a_concurrent_set(self, tmp_path: Path, monkeypatch):
+        set_setting(tmp_path, "autoswitch.threshold", "80")
+        self._race(
+            monkeypatch, tmp_path,
+            lambda: unset_setting(tmp_path, "autoswitch.threshold"),
+            lambda: set_setting(tmp_path, "ui.theme", "light"),
+        )
+        raw = json.loads(settings_path(tmp_path).read_text())
+        assert "autoswitch" not in raw
+        assert raw["ui"]["theme"] == "light"
