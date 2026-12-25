@@ -717,7 +717,9 @@ class CredentialStore:
                 # and sent the user to a re-login that cannot help.
                 return ActiveCredentials(None, keychain_failed, keychain_failed)
             if text.strip():
-                return ActiveCredentials(text, False, keychain_failed)
+                # MCP logins alone are not the live login; see step 1.
+                key = "" if _has_claude_ai_oauth(text) else self._read_managed_key()
+                return ActiveCredentials(key or text, False, keychain_failed)
 
         # 3. Managed API key (Keychain "Claude Code" on macOS, then primaryApiKey).
         key = self._read_managed_key()
