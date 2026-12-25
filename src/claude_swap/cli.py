@@ -1169,8 +1169,9 @@ def _menubar_service(args) -> int:
         # Installing a service for a menu bar that this interpreter cannot draw
         # is the worst version of the bug: it survives reboots and shows
         # nothing. Say so here too, not only when the menu bar is launched.
-        from claude_swap.menubar import framework_build_warning
+        from claude_swap.menubar import framework_build_warning, load_gui
 
+        load_gui()  # without rumps launchd would restart a crashing agent forever
         unsupported = framework_build_warning()
         result = launch_agent.install()
         print(f"Menu bar service installed ({result['label']}).")

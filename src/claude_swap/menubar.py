@@ -717,8 +717,8 @@ def framework_build_warning(
     )
 
 
-def run(switcher) -> int:
-    """Entry point for ``cswap menubar``. Blocks until the user quits."""
+def load_gui():
+    """The optional GUI modules ``(rumps, AppKit)``, or an install hint."""
     try:
         import rumps  # lazy: optional dependency, imported only when launching
         import AppKit  # ships with rumps (pyobjc-framework-Cocoa), never fails alone
@@ -731,6 +731,12 @@ def run(switcher) -> int:
             "Menu bar mode requires 'rumps'. "
             "Install with: pip install 'claude-swap[menubar]'"
         ) from e
+    return rumps, AppKit
+
+
+def run(switcher) -> int:
+    """Entry point for ``cswap menubar``. Blocks until the user quits."""
+    rumps, AppKit = load_gui()
 
     from claude_swap import app_bundle
 

@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -505,6 +506,8 @@ class TestCLI:
         monkeypatch.setattr(sys, "argv", argv)
         monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.setattr("claude_swap.menubar.run", _fake_menubar, raising=False)
+        monkeypatch.setitem(sys.modules, "rumps", types.ModuleType("rumps"))
+        monkeypatch.setitem(sys.modules, "AppKit", types.ModuleType("AppKit"))
         monkeypatch.setattr(cli.os, "geteuid", lambda: 1000, raising=False)
         monkeypatch.setattr(
             "claude_swap.launch_agent.install",
@@ -550,6 +553,29 @@ class TestCLI:
         # The service flags must not also start a foreground menu bar.
         assert seen["menubar_ran"] is False
         assert "installed" in capsys.readouterr().out
+
+    def test_install_service_refuses_without_rumps(self, monkeypatch, capsys):
+        seen = self._service_harness(monkeypatch, ["cswap", "menubar", "--install-service"])
+        monkeypatch.setitem(sys.modules, "rumps", None)
+
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+
+        assert exc.value.code == 1
+        assert "called" not in seen
+        captured = capsys.readouterr()
+        assert "claude-swap[menubar]" in captured.err
+        assert "installed" not in captured.out
+
+    def test_uninstall_service_works_without_rumps(self, monkeypatch):
+        seen = self._service_harness(monkeypatch, ["cswap", "menubar", "--uninstall-service"])
+        monkeypatch.setitem(sys.modules, "rumps", None)
+
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+
+        assert exc.value.code == 0
+        assert seen["called"] == "uninstall"
 
     def test_install_service_warns_when_the_interpreter_draws_nothing(
         self, monkeypatch, capsys
