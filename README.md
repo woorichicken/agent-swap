@@ -108,6 +108,8 @@ aswap codex recent                         # conversations to reopen after a swi
 - A switch first copies the live `auth.json` into its account's slot — Codex refreshes
   tokens in place, so the newest copy is kept — then installs the target. It refuses to
   overwrite a live login that is not saved yet.
+- `add --from` refuses a file whose login was renewed earlier than the saved one, so an old
+  copy cannot replace newer tokens.
 - Saved logins live under the agent-swap backup root in `codex/<n>.json` (mode `0600`,
   like `auth.json` itself).
 - Codex sessions already running keep the old login: Codex reloads `auth.json` only
