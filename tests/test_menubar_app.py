@@ -381,3 +381,56 @@ def test_codex_at_its_limit_is_said_once_per_stretch(
 
     said = [n for n in gui.notifications if "no saved login has room" in n[2]]
     assert len(said) == notices
+
+
+def _during_the_slow_read(app, monkeypatch, action) -> list[int]:
+    """Run ``action`` inside the next slow agents read; returns the read count."""
+    reads = []
+
+    def slow_read(**_kwargs):
+        reads.append(1)
+        if len(reads) == 1:
+            action()
+        return {}
+
+    monkeypatch.setattr("claude_swap.agent_usage.read_other_agents", slow_read)
+    app.on_refresh_now(None)
+    return reads
+
+
+def test_a_change_made_during_a_slow_read_shows_when_it_ends(app, gui, monkeypatch):
+    _during_the_slow_read(app, monkeypatch, lambda: gui.click("b@example.com", under=DISABLE))
+    gui.run_workers()
+    app.on_sync_tick(None)
+
+    assert gui.row("b@example.com", under=DISABLE).state == 1
+
+
+def test_requests_during_a_read_collapse_into_one_more_pass(app, gui, monkeypatch):
+    def ask_three_times():
+        for _ in range(3):
+            app.on_refresh_now(None)
+
+    reads = _during_the_slow_read(app, monkeypatch, ask_three_times)
+    gui.run_workers()
+
+    assert len(reads) == 2
+    assert app._refreshing is False
+
+
+def test_the_timer_does_not_queue_behind_a_slow_read(app, gui, monkeypatch):
+    reads = _during_the_slow_read(app, monkeypatch, lambda: app.on_refresh_tick(None))
+    gui.run_workers()
+
+    assert len(reads) == 1
+
+
+def test_a_failed_pass_does_not_block_later_refreshes(app, gui, monkeypatch):
+    def broken(_raw):
+        raise RuntimeError("snapshot unusable")
+
+    monkeypatch.setattr(menubar, "_adapt_snapshot", broken)
+    app.on_refresh_now(None)
+    gui.run_workers()
+
+    assert app._refreshing is False

@@ -787,6 +787,9 @@ def run(switcher) -> int:
             self._dirty = False
             self._snapshot_at = 0.0
             self._refreshing = False
+            self._refresh_lock = threading.Lock()
+            # A refresh asked for while one runs: None, or its ``full`` flag.
+            self._queued_refresh: bool | None = None
             self._config_path = switcher._get_claude_config_path()
             self._config_mtime = 0.0
             self._last_usage_log: dict = {}  # account num -> last-logged (5h, 7d) key
@@ -810,34 +813,49 @@ def run(switcher) -> int:
 
         # ---- display refresh plumbing ----------------------------------------
         def refresh_async(self, full=False):
-            if self._refreshing:
-                return  # in-flight guard: one worker at a time (SnapshotSource
-                        # pacing state is only touched by this single worker)
-            self._refreshing = True
+            """Refresh in the background; asked again meanwhile, run once more after.
+
+            One worker at a time: SnapshotSource pacing state is only touched
+            by it.
+            """
+            with self._refresh_lock:
+                if self._refreshing:
+                    self._queued_refresh = full or bool(self._queued_refresh)
+                    return
+                self._refreshing = True
             threading.Thread(target=self._worker, args=(full,), daemon=True).start()
 
         def _worker(self, full):
+            while True:
+                try:
+                    self._refresh_once(full)
+                except Exception:
+                    self.switcher._logger.warning("menubar refresh failed", exc_info=True)
+                with self._refresh_lock:
+                    if self._queued_refresh is None:
+                        self._refreshing = False
+                        return
+                    full, self._queued_refresh = self._queued_refresh, None
+
+        def _refresh_once(self, full):
             # Lock-free handoff: worker only rebinds plain attributes (atomic in
             # CPython); the main-thread sync tick reads them. While the engine
             # runs it already paces all fetching, so the display reads store-only.
             try:
-                try:
-                    raw = self._snapshot_source.take(
-                        full=full, store_only=self._engine is not None
-                    )
-                except Exception:
-                    # Keep the last good snapshot rather than blanking the menu.
-                    self.switcher._logger.debug("menubar snapshot failed", exc_info=True)
-                    return
-                snap = _adapt_snapshot(raw)
-                self._log_usage(snap)
-                self.snapshot = snap
-                self._snapshot_at = time.time()
-                self._dirty = True  # publish Claude immediately; don't block on PTY probe
-                if self._refresh_other_agents(full):
-                    self._dirty = True
-            finally:
-                self._refreshing = False
+                raw = self._snapshot_source.take(
+                    full=full, store_only=self._engine is not None
+                )
+            except Exception:
+                # Keep the last good snapshot rather than blanking the menu.
+                self.switcher._logger.debug("menubar snapshot failed", exc_info=True)
+                return
+            snap = _adapt_snapshot(raw)
+            self._log_usage(snap)
+            self.snapshot = snap
+            self._snapshot_at = time.time()
+            self._dirty = True  # publish Claude immediately; don't block on PTY probe
+            if self._refresh_other_agents(full):
+                self._dirty = True
 
         def _refresh_other_agents(self, full) -> bool:
             """Read Codex/Muse/BytePlus every 5m and Antigravity at most every 10m.
@@ -971,7 +989,8 @@ def run(switcher) -> int:
                     self._last_usage_log[num] = key
 
         def on_refresh_tick(self, _timer):
-            self.refresh_async()
+            if not self._refreshing:
+                self.refresh_async()
 
         def on_sync_tick(self, _timer):
             self._follow_core_settings()
