@@ -1,4 +1,4 @@
-"""Read-only usage queries for the locally signed-in Codex, Muse, Antigravity, and BytePlus agents."""
+"""Read-only usage queries for the locally signed-in Codex, Muse, Antigravity, BytePlus, and Devin agents."""
 
 from __future__ import annotations
 
@@ -1024,6 +1024,8 @@ def read_other_agents(
     *,
     agy_max_age: float = AGY_CACHE_TTL_SECONDS,
     allow_agy_probe: bool = True,
+    include_devin: bool = True,
+    force_devin: bool = False,
 ) -> dict:
     def safely_read(reader):
         try:
@@ -1051,6 +1053,11 @@ def read_other_agents(
         agents["antigravity"] = antigravity
     if byteplus is not None:
         agents["byteplus"] = byteplus
+    if include_devin:
+        from claude_swap.devin_usage import read_devin_usage
+        devin = safely_read(lambda: read_devin_usage(force=force_devin))
+        if devin is not None:
+            agents["devin"] = devin
     return agents
 
 
@@ -1073,6 +1080,7 @@ def _credits_text(balance: object) -> str:
 
 AGENT_LABELS = {
     "codex": "Codex", "muse": "Muse", "antigravity": "Antigravity", "byteplus": "BytePlus",
+    "devin": "Devin",
 }
 
 
@@ -1158,11 +1166,15 @@ def agent_menu_rows(
         if reading.get("planType"):
             details.append(f"Plan {_single_line(reading['planType'])}")
         return " · ".join(headline_parts), details
-    if name == "byteplus":
+    if name in ("byteplus", "devin"):
         current_now = time.time() if now is None else now
         headline_parts: list[str] = []
         details: list[str] = []
-        for key, label in (("primary", "5h"), ("secondary", "weekly"), ("monthly", "monthly")):
+        windows = (
+            (("daily", "daily"), ("weekly", "weekly")) if name == "devin"
+            else (("primary", "5h"), ("secondary", "weekly"), ("monthly", "monthly"))
+        )
+        for key, label in windows:
             window = reading.get(key)
             used = _agy_window_used_pct(window)
             if used is None:
@@ -1268,7 +1280,7 @@ def format_other_agents(agents: dict) -> list[str]:
                 details = []
             else:
                 details = [d for d in details if not d.startswith("Conversations ")]
-        elif name == "byteplus":
+        elif name in ("byteplus", "devin"):
             details = []  # the headline already carries each window and its reset
         lines.append(" · ".join([AGENT_LABELS.get(name, name), headline, *details]))
     return lines
