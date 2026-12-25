@@ -479,6 +479,15 @@ class ConfigWarningEvent(AutoSwitchEvent):
 # ---------------------------------------------------------------------------
 
 
+# No-switch reasons of a healthy engine: staying put is the right answer.
+_ORDINARY_HOLDS = frozenset({
+    "below-threshold",
+    "cooldown",
+    "already-consuming-soonest",
+    "already-consuming-priority",
+})
+
+
 class TickOutcome(enum.Enum):
     """Outcome of one evaluation tick; values double as --once exit codes."""
 
@@ -726,6 +735,7 @@ class AutoSwitchEngine:
         # warned) on the first tick where every relevant account has readable
         # usage — adaptive polling legitimately leaves gaps before that.
         self._model_check_done = not self._models
+        self._logged_holds: set[tuple[str, str]] = set()
 
     # -- state file ---------------------------------------------------------
 
@@ -808,6 +818,24 @@ class AutoSwitchEngine:
 
     # -- freshening -----------------------------------------------------------
 
+    def _held_by_live_session(self, number: str, email: str) -> bool:
+        """Whether a live ``cswap run`` session bars auto from this account.
+
+        Activating an account whose session profile is live puts one rotating
+        refresh token in two config dirs (the stale-copy failure class) with
+        nobody reading the warning. Manual switch_to keeps its
+        warn-and-proceed behavior; auto skips. A setup-token has no refresh
+        token to rotate, so any number of config dirs can share it.
+        """
+        if self.switcher.account_kind_for(number) == "api_key":
+            return False
+        if not self.switcher.live_session_pids_for(number, email):
+            return False
+        creds = self.switcher.read_account_credentials(number, email)
+        return not oauth.is_setup_token(
+            oauth.extract_oauth_data(creds) if creds else None
+        )
+
     def _freshen_target(self, number: str, email: str) -> str:
         """Ensure a candidate's stored token outlives Claude Code's 5-min
         refresh buffer before it gets activated.
@@ -821,13 +849,7 @@ class AutoSwitchEngine:
         """
         if self.switcher.account_kind_for(number) == "api_key":
             return "ok"  # API keys don't expire/refresh
-        if self.switcher.live_session_pids_for(number, email):
-            # A live `cswap run` session owns this account's token in its own
-            # profile. Auto-activating it as the default login too would put
-            # one rotating refresh token in two config dirs (the stale-copy
-            # failure class) with nobody reading the warning — and its quota
-            # is already being consumed by that session anyway. Manual
-            # switch_to keeps its warn-and-proceed behavior; auto skips.
+        if self._held_by_live_session(number, email):
             return "skip-live-session"
         creds = self.switcher.read_account_credentials(number, email)
         if not creds:
@@ -1577,6 +1599,7 @@ class AutoSwitchEngine:
         )
         transient_failure = False
         systemic = ""
+        held_by_session: list[str] = []
         for num in ordered:
             email = self.switcher.account_email(num)
             if trigger == "consume-first" or (priority_mode and num in oauth_candidates):
@@ -1604,6 +1627,9 @@ class AutoSwitchEngine:
                         continue
                     return TickOutcome.NO_ACTION
             if self.dry_run:
+                if self._held_by_live_session(num, email):
+                    held_by_session.append(num)
+                    continue
                 # Dry-run stops at the decision: no token refresh, no
                 # quarantine writes — freshening is a mutation.
                 return self._perform(num, email, trigger, left_snapshot)
@@ -1636,6 +1662,7 @@ class AutoSwitchEngine:
                     systemic = status
                 continue
             if status == "skip-live-session":
+                held_by_session.append(num)
                 continue
             return self._perform(num, email, trigger, left_snapshot)
 
@@ -1649,7 +1676,17 @@ class AutoSwitchEngine:
                 )
             )
             return TickOutcome.ERROR
-        self._emit(NoSwitchEvent(reason="no-viable-target"))
+        self._emit(
+            NoSwitchEvent(
+                reason="no-viable-target",
+                detail=(
+                    f"account {', '.join(held_by_session)} in use by a live "
+                    "`cswap run` session"
+                    if held_by_session
+                    else ""
+                ),
+            )
+        )
         return TickOutcome.BLOCKED
 
     def _no_return_account(
@@ -2656,7 +2693,27 @@ class AutoSwitchEngine:
         return datetime.fromtimestamp(earliest, tz=timezone.utc)
 
     def _emit(self, event: AutoSwitchEvent) -> None:
+        self._log_event(event)
         self.on_event(event)
+
+    def _log_event(self, event: AutoSwitchEvent) -> None:
+        """Record why the engine did not move, once per stretch.
+
+        The menu bar shows only some events, so without this a night of
+        blocked ticks leaves no trace. A switch is logged by ``_perform``.
+        """
+        if self.dry_run or isinstance(event, (PollEvent, SleepEvent)):
+            return
+        reason = event.reason if isinstance(event, NoSwitchEvent) else ""
+        if isinstance(event, SwitchEvent) or reason in _ORDINARY_HOLDS:
+            self._logged_holds.clear()
+            return
+        key = (event.kind, reason or event.human())
+        if key in self._logged_holds:
+            return
+        self._logged_holds.add(key)
+        level = logging.WARNING if isinstance(event, ErrorEvent) else logging.INFO
+        _logger.log(level, "Auto-switch: %s", event.human())
 
     # -- loop -------------------------------------------------------------------
 

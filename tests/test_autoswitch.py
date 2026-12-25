@@ -29,6 +29,7 @@ from claude_swap.autoswitch import (
     UnquarantineEvent,
     pct_label,
 )
+from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.json_output import USAGE_FOREIGN_CREDENTIAL, USAGE_TOKEN_EXPIRED
 from claude_swap.usage_store import FetchRecord, UsageEntry
 from claude_swap.models import Platform
@@ -7439,3 +7440,151 @@ def test_all_exhausted_human_keeps_an_unparseable_stamp():
 
     text = AllExhaustedEvent(earliest_reset_at="not-a-time").human()
     assert text == "all accounts exhausted; earliest reset not-a-time"
+
+
+class TestSetupTokenWithLiveSession:
+    """2026-12-25: every other account was a setup-token with a live
+    ``cswap run`` session, so an active account at 99% and then at its limit
+    was never left."""
+
+    _EMAILS = {
+        n: f"setup-token-{n}@token.local" for n in (1, 2, 3)
+    }
+
+    def _fleet(self, temp_home, **settings_kwargs) -> EngineHarness:
+        h = EngineHarness(temp_home, threshold=99.0, **settings_kwargs)
+        for num, email in self._EMAILS.items():
+            h.seed(num, email)
+            self._store_setup_token(h, num)
+        h.make_live(self._EMAILS[1], 1)
+        for num in (2, 3):
+            self._start_session(h, num)
+        return h
+
+    def _store_setup_token(self, h: EngineHarness, num: int) -> None:
+        h.switcher._write_account_credentials(
+            str(num),
+            self._EMAILS[num],
+            json.dumps({"claudeAiOauth": {
+                "accessToken": f"sk-{num}",
+                "scopes": list(oauth.SETUP_TOKEN_SCOPES),
+            }}),
+        )
+
+    def _start_session(self, h: EngineHarness, num: int) -> None:
+        records = h.switcher._session_dir(str(num), self._EMAILS[num]) / "sessions"
+        records.mkdir(parents=True)
+        (records / f"{os.getpid()}.json").write_text(
+            json.dumps({"pid": os.getpid(), "sessionId": f"s-{num}"})
+        )
+        assert h.switcher.live_session_pids_for(str(num), self._EMAILS[num])
+
+    def _readings(self, active: dict | None) -> dict:
+        return {
+            "1": active,
+            "2": _header_usage(seven_day={"pct": 37.0}),
+            "3": _header_usage(seven_day={"pct": 60.0}),
+        }
+
+    def test_leaves_at_the_line(self, temp_home):
+        h = self._fleet(temp_home)
+        outcome = h.tick_with_usage(
+            self._readings(_header_usage(seven_day={"pct": 99.0}))
+        )
+        assert outcome is TickOutcome.SWITCHED
+        assert h.active_number() == 2
+
+    def test_leaves_when_the_probe_is_refused(self, temp_home):
+        h = self._fleet(temp_home)
+        outcome = h.tick_with_usage(self._readings(_header_usage(
+            seven_day={"pct": 100.0},
+            rejected={"retry_after_s": 101680.0, "resets_at": None},
+        )))
+        assert outcome is TickOutcome.SWITCHED
+        assert h.active_number() == 2
+
+    def test_leaves_when_the_reading_goes_unknown(self, temp_home):
+        h = self._fleet(temp_home)
+        outcomes = [
+            h.tick_with_usage(self._readings(None))
+            for _ in range(h.settings.unhealthy_ticks)
+        ]
+        assert outcomes[-1] is TickOutcome.SWITCHED
+        assert h.active_number() == 2
+
+    def test_refreshable_account_in_a_session_is_still_skipped(self, temp_home):
+        h = self._fleet(temp_home)
+        h.switcher._write_account_credentials(
+            "2",
+            self._EMAILS[2],
+            json.dumps({"claudeAiOauth": {
+                "accessToken": "sk-2",
+                "refreshToken": "rt-2",
+                "scopes": list(oauth.SETUP_TOKEN_SCOPES),
+            }}),
+        )
+        outcome = h.tick_with_usage(
+            self._readings(_header_usage(seven_day={"pct": 99.0}))
+        )
+        assert outcome is TickOutcome.SWITCHED
+        assert h.active_number() == 3
+
+
+class TestSessionHeldTargetsAreExplained:
+    def _held_fleet(self, temp_home, **engine_kwargs) -> EngineHarness:
+        h = EngineHarness(temp_home)
+        for num, email in ((1, "a@example.com"), (2, "b@example.com")):
+            h.seed(num, email)
+        h.make_live("a@example.com", 1)
+        h.engine = h._make_engine(**engine_kwargs)
+        return h
+
+    def _tick(self, h: EngineHarness) -> TickOutcome:
+        with patch.object(h.switcher, "live_session_pids_for", return_value=[4242]):
+            return h.tick_with_usage({"1": _usage(95), "2": _usage(10)})
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_event_names_the_held_accounts(self, temp_home, dry_run):
+        h = self._held_fleet(temp_home, dry_run=dry_run)
+        assert self._tick(h) is TickOutcome.BLOCKED
+        event = h.events[-1]
+        assert event.reason == "no-viable-target"
+        assert "account 2" in event.detail
+        assert "cswap run" in event.detail
+
+
+class TestBlockedDecisionsAreLogged:
+    def _messages(self, caplog) -> list[str]:
+        return [
+            r.getMessage() for r in caplog.records
+            if r.getMessage().startswith("Auto-switch: ")
+        ]
+
+    def test_a_blocked_stretch_logs_once_and_again_after_it_ends(
+        self, harness, caplog
+    ):
+        blocked = {"1": _usage(95), "2": _usage(100), "3": _usage(94)}
+        healthy = {"1": _usage(20), "2": _usage(100), "3": _usage(94)}
+        with caplog.at_level(logging.INFO, logger="claude-swap"):
+            for usage in (blocked, blocked, healthy, blocked):
+                harness.tick_with_usage(usage)
+        messages = self._messages(caplog)
+        assert len(messages) == 2
+        assert all("no-qualifying-candidate" in m for m in messages)
+
+    def test_an_error_is_logged(self, harness, caplog):
+        with caplog.at_level(logging.INFO, logger="claude-swap"), patch.object(
+            harness.switcher, "switch_to", side_effect=ClaudeSwitchError("keychain locked")
+        ):
+            outcome = harness.tick_with_usage(
+                {"1": _usage(95), "2": _usage(10), "3": _usage(50)}
+            )
+        assert outcome is TickOutcome.ERROR
+        assert any("keychain locked" in m for m in self._messages(caplog))
+
+    def test_below_the_line_and_dry_run_log_nothing(self, harness, caplog):
+        with caplog.at_level(logging.INFO, logger="claude-swap"):
+            harness.tick_with_usage({"1": _usage(20), "2": _usage(10), "3": _usage(50)})
+            harness.engine = harness._make_engine(dry_run=True)
+            harness.tick_with_usage({"1": _usage(95), "2": _usage(100), "3": _usage(94)})
+        assert self._messages(caplog) == []
