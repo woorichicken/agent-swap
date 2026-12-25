@@ -2040,3 +2040,34 @@ class TestAReadingAdoptedDuringAFetch:
         store.record({"1": FetchRecord(usage=USAGE)}, IDENT, claims)
 
         assert store.entries(IDENT)["1"].last_good == USAGE
+
+
+class TestTheClockWasSetBack:
+    HOUR = 3600.0
+
+    def test_a_reading_from_the_future_is_read_again(self, store, clock):
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT)
+        clock.advance(-self.HOUR)
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.decision_value() is None
+        assert not entry.fresh(clock.now)
+        assert set(store.reserve(["1"], IDENT, respect_plans=True)) == {"1"}
+
+    def test_a_claim_from_the_future_does_not_block(self, store, clock):
+        store.claim(["1"], IDENT)
+        clock.advance(-self.HOUR)
+
+        assert set(store.reserve(["1"], IDENT, respect_plans=True)) == {"1"}
+
+    def test_a_new_reading_replaces_one_from_the_future(self, store, clock):
+        store.record({"1": FetchRecord(usage={"five_hour": {"pct": 1.0}})}, IDENT)
+        clock.advance(-self.HOUR)
+
+        assert store.adopt({"1": (USAGE, 0.0)}, IDENT) == {"1"}
+
+    def test_a_reading_a_moment_ahead_is_still_fresh(self, store, clock):
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT)
+        clock.advance(-1.0)
+
+        assert store.entries(IDENT)["1"].decision_value() == USAGE

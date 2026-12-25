@@ -7762,3 +7762,32 @@ class TestALoginSavedWhileTheOldOneIsRefused:
 
         refresh.assert_called_once()
         assert "2" in h.state()["quarantine"]
+
+
+class TestTheClockWasSetBack:
+    OVER = {"1": _usage(95), "2": _usage(10)}
+
+    @pytest.mark.parametrize("switched_ago, outcome", [
+        (-86_400.0, TickOutcome.SWITCHED),
+        (-5.0, TickOutcome.NO_ACTION),
+        (5.0, TickOutcome.NO_ACTION),
+    ], ids=["a-day-ahead", "seconds-ahead", "just-now"])
+    def test_a_switch_stamped_far_ahead_does_not_hold(
+        self, harness, switched_ago, outcome
+    ):
+        harness.engine._mutate_state(
+            lambda s: s.update(lastSwitchAt=harness.clock.now - switched_ago))
+
+        assert harness.tick_with_usage(self.OVER) is outcome
+
+    def test_an_idle_hold_begun_ahead_starts_over(self, harness):
+        idle = {"1": USAGE_TOKEN_EXPIRED, "2": _usage(10)}
+        harness.tick_with_usage(idle)
+        harness.clock.advance(-86_400.0)
+        harness.tick_with_usage(idle)
+        harness.clock.advance(IDLE_HOLD_MAX_S + 1)
+
+        harness.tick_with_usage(idle)
+
+        reasons = [e.reason for e in harness.events if isinstance(e, NoSwitchEvent)]
+        assert reasons == ["active-idle", "active-idle", "active-usage-unknown"]

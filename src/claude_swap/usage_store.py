@@ -63,6 +63,16 @@ CLAIM_TTL_S = 90.0  # in-flight claim window: skip just-claimed accounts
 LEGACY_CLAIM_TTL_S = 10.0  # additive-schema overlap with older collectors
 
 
+CLOCK_JITTER_S = 5.0
+
+
+def _measured_ago(measured_at: float | None, now: float) -> float | None:
+    """Age of a measurement; None when unknown or stamped before the clock was set back."""
+    if measured_at is None or measured_at > now + CLOCK_JITTER_S:
+        return None
+    return now - measured_at
+
+
 def _live_claim(
     claim_until: float | None, last_attempt_at: float | None, now: float
 ) -> bool:
@@ -76,7 +86,7 @@ def _live_claim(
     fenced form; see its comment.)
     """
     if claim_until is not None:
-        return now < claim_until
+        return now < claim_until <= now + CLAIM_TTL_S + CLOCK_JITTER_S
     return (
         last_attempt_at is not None
         and (now - last_attempt_at) < LEGACY_CLAIM_TTL_S
@@ -316,7 +326,8 @@ class UsageEntry:
     held_until: float | None = None
 
     def fresh(self, now: float, ttl: float = SERVE_TTL_S) -> bool:
-        return self.fetched_at is not None and (now - self.fetched_at) <= ttl
+        age_s = _measured_ago(self.fetched_at, now)
+        return age_s is not None and age_s <= ttl
 
     def in_backoff(self, now: float) -> bool:
         return self.backoff_until is not None and now < self.backoff_until
@@ -963,7 +974,7 @@ class UsageStore:
             if not isinstance(fetched_at, (int, float)):
                 fetched_at = None
             last_good = row.get("lastGood")
-            age_s = (now - fetched_at) if fetched_at is not None else None
+            age_s = _measured_ago(fetched_at, now)
             consecutive_failures = int(row.get("consecutiveFailures") or 0)
             next_poll_at = _num_or_none(row.get("nextPollAt"))
             last_attempt_at = _num_or_none(row.get("lastAttemptAt"))
@@ -1295,7 +1306,7 @@ class UsageStore:
             usage, age_s = readings[num]
             fetched_at = now - max(0.0, age_s)
             stored = _num_or_none(row.get("fetchedAt"))
-            if stored is None or fetched_at > stored:
+            if _measured_ago(stored, now) is None or fetched_at > stored:
                 row["lastGood"] = usage
                 row["fetchedAt"] = fetched_at
                 stored = fetched_at
@@ -1402,7 +1413,8 @@ def _row_eligible(
     ):
         return False
     fetched_at = _num_or_none(row.get("fetchedAt"))
-    stale = fetched_at is None or (now - fetched_at) > SERVE_TTL_S
+    age_s = _measured_ago(fetched_at, now)
+    stale = age_s is None or age_s > SERVE_TTL_S
     next_poll_at = _num_or_none(row.get("nextPollAt"))
     poll_due = next_poll_at is not None and now >= next_poll_at
     overslept = repair_overslept and _plan_oversleeps_interval(

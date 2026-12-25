@@ -1274,7 +1274,7 @@ class AutoSwitchEngine:
                 # switch for yet; crawl slowly instead of burning failover
                 # ticks (Finding 2 of the usage-lapse investigation).
                 now = self.clock()
-                if self._idle_hold_since is None:
+                if self._idle_hold_since is None or self._idle_hold_since > now:
                     self._idle_hold_since = now
                 if now - self._idle_hold_since <= IDLE_HOLD_MAX_S:
                     self._unhealthy_ticks = 0
@@ -2655,7 +2655,8 @@ class AutoSwitchEngine:
         last = state.get("lastSwitchAt")
         if not isinstance(last, (int, float)):
             return False
-        return (self.clock() - last) < self.settings.cooldown_seconds
+        # A stamp further ahead than one cooldown is from before the clock was set back.
+        return abs(self.clock() - last) < self.settings.cooldown_seconds
 
     def _check_model_names(
         self, quarantined: set[str], usage: dict[str, dict | str | None]
