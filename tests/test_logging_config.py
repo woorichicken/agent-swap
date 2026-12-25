@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from claude_swap.logging_config import setup_logging
@@ -57,3 +60,19 @@ def test_debug_adds_console_handler(tmp_path: Path):
         for handler in logger.handlers[:]:
             handler.close()
             logger.removeHandler(handler)
+
+
+def test_a_line_the_locale_cannot_write_is_still_logged(tmp_path: Path):
+    script = (
+        "import sys; from pathlib import Path\n"
+        "from claude_swap.logging_config import setup_logging\n"
+        "log = setup_logging(Path(sys.argv[1]))\n"
+        "log.info('plain'); log.info('switched \\u2192 \\ud68c\\uc0ac \\U0001f600')\n"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env, check=True, timeout=30)
+
+    lines = (tmp_path / "claude-swap.log").read_text(encoding="utf-8").splitlines()
+    assert [line.split(" - ")[-1] for line in lines] == [
+        "plain", "switched \u2192 \ud68c\uc0ac \U0001f600"]
