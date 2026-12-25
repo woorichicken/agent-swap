@@ -621,3 +621,24 @@ class TestConcurrentWriters:
         raw = json.loads(settings_path(tmp_path).read_text())
         assert "autoswitch" not in raw
         assert raw["ui"]["theme"] == "light"
+
+
+class TestFileSavedWithABom:
+    BOM = b"\xef\xbb\xbf"
+
+    def _write(self, tmp_path: Path) -> None:
+        settings_path(tmp_path).write_bytes(
+            self.BOM + json.dumps({"autoswitch": {"threshold": 72}}).encode())
+
+    def test_its_settings_are_read(self, tmp_path: Path):
+        self._write(tmp_path)
+        assert load_settings(tmp_path).threshold == 72.0
+
+    def test_config_set_keeps_them_and_writes_no_bom(self, tmp_path: Path):
+        self._write(tmp_path)
+        set_setting(tmp_path, "ui.theme", "light")
+
+        written = settings_path(tmp_path).read_bytes()
+        assert not written.startswith(self.BOM)
+        raw = json.loads(written)
+        assert (raw["autoswitch"]["threshold"], raw["ui"]["theme"]) == (72, "light")

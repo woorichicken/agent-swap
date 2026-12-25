@@ -30,6 +30,7 @@ from claude_swap.locking import FileLock
 SETTINGS_SCHEMA_VERSION = 1
 SETTINGS_FILENAME = "settings.json"
 WRITE_LOCK_SECONDS = 2.0  # the menu bar and the dashboard wait on their UI thread
+READ_ENCODING = "utf-8-sig"  # Windows editors may save a BOM
 AUTOSWITCH_STRATEGIES = (
     "best", "weekly-first", "consume-first", "priority-consume-first",
 )
@@ -287,7 +288,7 @@ def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
 
 def _read_raw(path: Path) -> dict:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding=READ_ENCODING))
     except FileNotFoundError:
         return {}
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
@@ -495,7 +496,7 @@ def _read_raw_for_write(path: Path) -> dict:
     maybe hand-recoverable) file with a near-empty one.
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding=READ_ENCODING)
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError) as e:
