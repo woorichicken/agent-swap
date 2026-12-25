@@ -1130,6 +1130,52 @@ class TestDashboard:
             await settle(pilot)
             assert not any(call[0] == "add_token" for call in fake.calls)
 
+    async def _submit_token_for_slot_2(self, app, pilot):
+        from textual.widgets import Input
+
+        app.action_add_token()
+        await pilot.pause()
+        app.screen.query_one("#token", Input).value = "sk-ant-oat01-test"
+        app.screen.query_one("#slot", Input).value = "2"
+        await pilot.click("#add")
+        await pilot.pause()
+
+    async def test_add_token_asks_first_when_the_list_never_loaded(self, tmp_path):
+        from claude_swap.tui.modals import ConfirmModal
+
+        fake = FakeSwitcher([make_account(1, active=True), make_account(2)], tmp_path)
+
+        def unreadable(fetch=None):
+            raise RuntimeError("list unreadable")
+
+        fake.accounts_snapshot = unreadable
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await settle(pilot)
+            assert app.snapshot is None
+            await self._submit_token_for_slot_2(app, pilot)
+
+            assert not any(call[0] == "add_token" for call in fake.calls)
+            assert isinstance(app.screen, ConfirmModal)
+            await pilot.press("y")
+            await settle(pilot)
+            assert ("add_token", "sk-ant-oat01-test", None, 2, True) in fake.calls
+
+    async def test_add_token_asks_first_when_the_slot_filled_after_the_list(
+        self, tmp_path
+    ):
+        from claude_swap.tui.modals import ConfirmModal
+
+        fake = FakeSwitcher([make_account(1, active=True)], tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await settle(pilot)
+            fake._accounts.append(make_account(2))
+            await self._submit_token_for_slot_2(app, pilot)
+
+            assert isinstance(app.screen, ConfirmModal)
+            assert not any(call[0] == "add_token" for call in fake.calls)
+
     async def test_empty_state_hint_in_panel(self, tmp_path):
         fake = FakeSwitcher([], tmp_path)
         app = make_app(fake)

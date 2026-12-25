@@ -18,6 +18,7 @@ from textual.reactive import reactive
 from textual.worker import WorkerState
 
 from claude_swap import printer
+from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
 from claude_swap.snapshot_source import account_identity, require_shown_account
 from claude_swap.settings import load_settings, load_ui_settings, set_setting
@@ -381,7 +382,11 @@ class CswapApp(App):
             ),
             show_output=True,
         )
-        occupant = self._slot_occupant(form.slot)
+        try:
+            occupant = self._slot_occupant(form.slot)
+        except ClaudeSwitchError as e:
+            self.notify(str(e), severity="error")
+            return
         if occupant is not None:
             self.push_screen(
                 ConfirmModal(
@@ -395,12 +400,10 @@ class CswapApp(App):
             run()
 
     def _slot_occupant(self, slot: int | None) -> str | None:
-        if slot is None or self.snapshot is None:
+        """Who holds ``slot`` on disk: the shown list may be missing or old."""
+        if slot is None:
             return None
-        for acc in self.snapshot.accounts:
-            if acc.number == str(slot):
-                return acc.email
-        return None
+        return self.switcher.account_identity(str(slot))["email"] or None
 
     # -- navigation -------------------------------------------------------------
 
