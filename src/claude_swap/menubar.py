@@ -964,7 +964,15 @@ def run(switcher) -> int:
             self.switcher._logger.info("codex auto-switched to login %s", slot.number)
             with self._event_lock:
                 self._codex_notes.append(message)
+            self._other_agents = {**self._other_agents, "codex": self._read_codex_headline()}
             self._codex_account_usage = codex_accounts.read_all_usage()
+
+        def _read_codex_headline(self):
+            from claude_swap.agent_usage import read_codex_usage
+            try:
+                return read_codex_usage()
+            except Exception as e:
+                return {"status": "unavailable", "reason": type(e).__name__}
 
         def _note_codex_stuck(self, at_threshold):
             """Say once per stretch that Codex is at the line with nowhere to go.

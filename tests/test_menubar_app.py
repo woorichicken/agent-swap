@@ -515,3 +515,28 @@ def test_menu_picks_weigh_the_configured_model(app, gui, accounts, monkeypatch, 
     gui.click(row)
 
     assert seen == [("Fable",)]
+
+
+@pytest.mark.parametrize("live_usage, headline", [
+    (CODEX_FULL, "usage of the new login"), (CODEX_LOW, "usage of the old login"),
+])
+def test_the_codex_headline_follows_an_automatic_switch(
+    codex_logins, app, gui, monkeypatch, live_usage, headline,
+):
+    def reading(owner):
+        return {"status": "ok", "headline": f"usage of the {owner} login"}
+
+    monkeypatch.setattr("claude_swap.agent_usage.read_other_agents",
+                        lambda **_k: {"codex": reading("old")})
+    monkeypatch.setattr("claude_swap.agent_usage.read_codex_usage", lambda: reading("new"))
+    monkeypatch.setattr("claude_swap.agent_usage.agent_menu_rows",
+                        lambda _agent, shown: (shown["headline"], []))
+    monkeypatch.setattr(codex_accounts, "read_all_usage",
+                        lambda: {1: live_usage, 2: CODEX_LOW})
+    app.settings.codex_auto_switch_enabled = True
+
+    app.on_refresh_now(None)
+    gui.run_workers()
+    app.on_sync_tick(None)
+
+    assert any(headline in item.title for item in gui.rows())
