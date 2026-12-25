@@ -256,21 +256,28 @@ def _keychain_account_name() -> str:
     return macos_keychain.keychain_account_name()
 
 
-def delete_macos_keychain_entry(session_dir: Path) -> None:
+def delete_macos_keychain_entry(session_dir: Path) -> bool:
     """Best-effort delete of a session profile's hashed keychain entry.
+
+    Returns False when the entry is known to still be there. A Keychain that
+    answers nothing at all returns True: Claude cannot read it either.
 
     No-op off macOS. Needed before seeding (Claude reads the keychain before
     the plaintext file, so a stale entry would shadow a fresh seed) and on
     profile removal (once the dir is gone the hashed name is unrecoverable).
     """
     if Platform.detect() != Platform.MACOS:
-        return
+        return True
+    entry = keychain_service_name(session_dir), _keychain_account_name()
     try:
-        macos_keychain.delete_password(
-            keychain_service_name(session_dir), _keychain_account_name()
-        )
+        macos_keychain.delete_password(*entry)
+        return True
     except macos_keychain.KEYCHAIN_ERRORS:
-        pass  # best-effort; absent entry is already success (rc 44)
+        pass
+    try:
+        return macos_keychain.get_password(*entry) is None
+    except macos_keychain.KEYCHAIN_ERRORS:
+        return True
 
 
 def read_session_credentials(session_dir: Path) -> str | None:
@@ -807,8 +814,10 @@ class SessionManager:
             # another `cswap run` may have bootstrapped while we waited.
             if is_session_stale(session_dir) and profile_is_quiescent(session_dir):
                 self.switcher._invalidate_session_credentials(account_num, email)
-                clear_session_stale(session_dir)
-            if self._is_session_valid(session_dir, email, org_uuid):
+                stale = is_session_stale(session_dir)
+            else:
+                stale = False
+            if not stale and self._is_session_valid(session_dir, email, org_uuid):
                 # Valid, but possibly not on the generation WE just paid for.
                 # The consume above runs outside this lock (it POSTs), so a
                 # peer `cswap run` can bootstrap while we wait — and its
@@ -838,6 +847,7 @@ class SessionManager:
 
             self.switcher._ensure_no_live_session(account_num, email, retry)
             self._bootstrap(session_dir, account_num, email, org_uuid)
+            clear_session_stale(session_dir)
             self._sync_sharing(session_dir, share, share_history)
 
             verdict = self._session_validity(session_dir, email, org_uuid)
@@ -905,7 +915,14 @@ class SessionManager:
         """Seed the session profile from backup storage. Caller holds the lock."""
         # Claude reads the keychain before the plaintext file — a stale hashed
         # entry from an earlier profile at this path would shadow the seed.
-        delete_macos_keychain_entry(session_dir)
+        if not delete_macos_keychain_entry(session_dir):
+            raise SessionError(
+                f"The macOS Keychain still holds an earlier login for "
+                f"Account-{account_num}'s session profile and refused to "
+                f"delete it, so claude would start with that login. Delete "
+                f"\"{keychain_service_name(session_dir)}\" in Keychain "
+                f"Access, then retry."
+            )
 
         creds, unreadable = self.switcher._read_account_credentials_ex(
             account_num, email

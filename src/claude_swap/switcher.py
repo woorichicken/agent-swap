@@ -3247,13 +3247,22 @@ class ClaudeAccountSwitcher:
         from claude_swap.session import (
             clear_session_stale,
             delete_macos_keychain_entry,
+            mark_session_stale,
         )
 
         session_dir = self._session_dir(account_num, email)
         if not session_dir.exists():
+            clear_session_stale(session_dir)
             return
-        delete_macos_keychain_entry(session_dir)
+        entry_gone = delete_macos_keychain_entry(session_dir)
         (session_dir / ".credentials.json").unlink(missing_ok=True)
+        if not entry_gone:
+            mark_session_stale(session_dir)
+            self._logger.warning(
+                "The Keychain kept the old login of account %s's session "
+                "profile; left it marked for a re-bootstrap.", account_num,
+            )
+            return
         clear_session_stale(session_dir)
         self._logger.info(
             f"Invalidated session credentials for account {account_num}"
