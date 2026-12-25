@@ -912,3 +912,34 @@ def test_cli_auto_switches_when_nothing_changed(codex_home, tmp_path, monkeypatc
 
     assert "Codex now uses login 2" in capsys.readouterr().out
     assert _live(codex_home) == _auth(*WORK, "w1")
+
+
+def _auth_without_email(user_id: str, refresh: str) -> bytes:
+    raw = json.loads(_auth("", "acct-shared", refresh))
+    raw["tokens"]["id_token"] = _jwt({"https://api.openai.com/auth": {
+        "chatgpt_account_id": "acct-shared", "chatgpt_user_id": user_id,
+    }})
+    return json.dumps(raw).encode()
+
+
+def test_two_people_without_email_in_one_workspace_keep_separate_copies(codex_home):
+    _set_live(codex_home, _auth_without_email("user-a", "a1"))
+    codex_accounts.add()
+    _set_live(codex_home, _auth_without_email("user-b", "b1"))
+
+    slot, created = codex_accounts.add()
+
+    assert (slot.number, created) == (2, True)
+    saved = [s.path.read_bytes() for s in codex_accounts.list_slots()]
+    assert saved == [_auth_without_email("user-a", "a1"), _auth_without_email("user-b", "b1")]
+
+
+def test_one_person_without_email_still_gets_new_tokens_saved(codex_home):
+    _set_live(codex_home, _auth_without_email("user-a", "a1"))
+    codex_accounts.add()
+    _set_live(codex_home, _auth_without_email("user-a", "a2"))
+
+    codex_accounts.capture_live()
+
+    slots = codex_accounts.list_slots()
+    assert [s.path.read_bytes() for s in slots] == [_auth_without_email("user-a", "a2")]

@@ -71,10 +71,12 @@ class CodexIdentity:
     account_id: str
     email: str
     plan: str | None
+    user_id: str = ""
 
     @property
     def key(self) -> tuple[str, str]:
-        return (self.account_id, self.email.lower())
+        """People in one workspace share its account id; the second part tells them apart."""
+        return (self.account_id, self.email.lower() or self.user_id)
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,7 @@ def identity_of(raw: bytes) -> CodexIdentity:
         account_id=str(account_id),
         email=str(claims.get("email") or ""),
         plan=openai_auth.get("chatgpt_plan_type"),
+        user_id=str(openai_auth.get("chatgpt_user_id") or openai_auth.get("user_id") or ""),
     )
 
 
