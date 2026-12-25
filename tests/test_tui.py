@@ -139,6 +139,24 @@ class FakeSwitcher:
     def current_account_number(self) -> str | None:
         return self.active
 
+    def account_identity(self, account_num: str) -> dict:
+        acc = next((a for a in self._accounts if a.number == str(account_num)), None)
+        return {
+            "email": acc.email if acc else "",
+            "organizationUuid": acc.org_uuid if acc else "",
+            "uuid": "",
+        }
+
+    def exchange_numbers(self, first: str, second: str) -> None:
+        """What ``cswap swap`` in a terminal does to the roster."""
+        numbers = {first: second, second: first}
+        moved = [
+            dataclasses.replace(a, number=numbers.get(a.number, a.number))
+            for a in self._accounts
+        ]
+        self._accounts = sorted(moved, key=lambda a: int(a.number))
+        self.active = next((a.number for a in moved if a.is_active), None)
+
     def switch_to(
         self, identifier: str, json_output: bool = False, force: bool = False
     ) -> dict:
@@ -1126,6 +1144,55 @@ class TestDashboard:
         from claude_swap.tui.app import CswapApp
 
         assert CswapApp.ENABLE_COMMAND_PALETTE is False
+
+
+@pytest.mark.asyncio
+class TestRowsAfterTheNumbersMoved:
+    """A row acts on the account it shows, not on whoever holds its number now."""
+
+    def _fake(self, tmp_path):
+        return FakeSwitcher(
+            [make_account(1, active=True), make_account(2), make_account(3)], tmp_path
+        )
+
+    @pytest.mark.parametrize("snapshot_caught_up", [False, True])
+    async def test_remove_row_refuses(self, tmp_path, snapshot_caught_up):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            await menu_select(pilot, "remove-menu")
+            fake.exchange_numbers("2", "3")
+            if snapshot_caught_up:
+                app.request_refresh()
+                await settle(pilot)
+            await menu_select(pilot, "remove:2")
+            await pilot.press("y")
+            await settle(pilot)
+            assert not any(call[0] == "remove" for call in fake.calls)
+
+    async def test_disable_row_refuses(self, tmp_path):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            await menu_select(pilot, "disable-menu")
+            fake.exchange_numbers("2", "3")
+            await menu_select(pilot, "disable:2")
+            await settle(pilot)
+            assert not any(call[0] == "set_disabled" for call in fake.calls)
+
+    async def test_switch_card_refuses(self, tmp_path):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            await pilot.press("s")
+            await pilot.pause()
+            fake.exchange_numbers("2", "3")
+            await pilot.press("down", "enter")
+            await settle(pilot)
+            assert not any(call[0] == "switch_to" for call in fake.calls)
 
 
 @pytest.mark.asyncio

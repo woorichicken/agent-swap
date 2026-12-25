@@ -312,10 +312,19 @@ def _capture_until_stable(live_raw: bytes) -> None:
     raise CodexAccountError("auth.json kept changing while saving it; try again")
 
 
-def switch(target: str) -> CodexSlot:
-    """Make ``target`` the live Codex login, keeping the current one's newest tokens."""
+def switch(target: str, *, expected_key: tuple[str, str] | None = None) -> CodexSlot:
+    """Make ``target`` the live Codex login, keeping the current one's newest tokens.
+
+    ``expected_key`` refuses the switch when ``target`` now holds another login.
+    """
     with _auth_lock():
-        return _switch_locked(resolve(target))
+        slot = resolve(target)
+        if expected_key is not None and slot.identity.key != expected_key:
+            raise CodexAccountError(
+                f"saved login {slot.number} is now {mask_email(slot.identity.email)}; "
+                "the list was out of date, nothing was changed"
+            )
+        return _switch_locked(slot)
 
 
 def _switch_locked(destination: CodexSlot) -> CodexSlot:

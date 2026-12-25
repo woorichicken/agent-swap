@@ -19,6 +19,7 @@ import logging
 import threading
 from dataclasses import replace
 
+from claude_swap.exceptions import AccountNotFoundError
 from claude_swap.json_output import USAGE_TOKEN_EXPIRED
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
 from claude_swap.switcher import ClaudeAccountSwitcher
@@ -112,6 +113,22 @@ def account_identity(acc: AccountSnapshot) -> tuple[str, str, str]:
     re-used by another login) is detected by one and missed by the other.
     """
     return (acc.email, acc.org_uuid, acc.kind)
+
+
+def require_shown_account(
+    switcher: ClaudeAccountSwitcher, number: str, email: str, org_uuid: str
+) -> None:
+    """Refuse when slot ``number`` no longer holds the account a UI row showed.
+
+    Rows act by slot number, and ``cswap swap`` / ``move`` / ``remove`` in a
+    terminal can give that number to another account while the row is on screen.
+    """
+    held = switcher.account_identity(number)
+    if (held["email"], held["organizationUuid"]) != (email, org_uuid):
+        raise AccountNotFoundError(
+            f"Account {number} is no longer {email} — the list was out of date. "
+            "Nothing was changed."
+        )
 
 
 def _with_current_age(usage: UsageEntry, taken_at: float) -> UsageEntry:

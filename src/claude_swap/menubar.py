@@ -28,6 +28,7 @@ import time
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from claude_swap import pace, paths
 from claude_swap.exceptions import ClaudeSwitchError, CredentialReadError
@@ -142,10 +143,17 @@ AGENT_STATUS_COMMANDS = {
 }
 
 
+class CodexAccountRow(NamedTuple):
+    label: str
+    is_live: bool
+    target: str
+    account_key: tuple[str, str]
+
+
 def codex_account_rows(
     usage_by_number: dict[int, dict] | None = None, now: float | None = None,
-) -> list[tuple[str, bool, str]]:
-    """Saved Codex logins as ``(label, is_live, switch_target)``, shown like Claude's rows."""
+) -> list[CodexAccountRow]:
+    """Saved Codex logins, shown like Claude's rows."""
     from claude_swap import codex_accounts
     try:
         codex_accounts.capture_live()
@@ -162,7 +170,7 @@ def codex_account_rows(
             (usage_by_number or {}).get(slot.number), time.time() if now is None else now)
         if usage_text:
             label = f"{label}  {usage_text}"
-        rows.append((label, is_live, str(slot.number)))
+        rows.append(CodexAccountRow(label, is_live, str(slot.number), slot.identity.key))
     return rows
 
 
@@ -596,6 +604,7 @@ EMPTY_SNAPSHOT: dict = {
     "active_email": None,
     "active_usage": None,
     "active_alias": None,
+    "org_uuids": {},
 }
 
 
@@ -604,7 +613,7 @@ def _adapt_snapshot(snap) -> dict:
 
     Shape: ``{"accounts": [(num, email, is_active, display_usage, last_good, alias, disabled, fetched_at), ...],
     "active_email": str | None, "active_usage": dict | str | None,
-    "active_alias": str | None}``. The snapshot itself is produced by
+    "active_alias": str | None, "org_uuids": {num: org_uuid}}``. The snapshot itself is produced by
     ``SnapshotSource`` (the paced read path), so this is a pure transform — no
     fetching, no I/O. Per-account ``fetched_at`` is the underlying
     measurement's fetch time, used only for the pace marker (issue #125).
@@ -628,6 +637,7 @@ def _adapt_snapshot(snap) -> dict:
         "active_email": active_email,
         "active_usage": active_usage,
         "active_alias": active_alias,
+        "org_uuids": {acc.number: acc.org_uuid for acc in snap.accounts},
     }
 
 
@@ -749,7 +759,7 @@ def run(switcher) -> int:
 
     from claude_swap.autoswitch import AutoSwitchEngine
     from claude_swap.settings import load_settings, set_setting
-    from claude_swap.snapshot_source import SnapshotSource
+    from claude_swap.snapshot_source import SnapshotSource, require_shown_account
 
     settings_path = switcher.backup_dir / "menubar_settings.json"
     log_path = switcher.backup_dir / "claude-swap.log"
@@ -1092,12 +1102,14 @@ def run(switcher) -> int:
                 "Claude", callback=lambda _s: open_url(AGENT_USAGE_URLS["claude"]),
                 icon=agent_icon_path("claude"), dimensions=[16, 16], template=False,
             )]
-            for num, email, is_active, display, _last_good, alias, disabled, fetched_at in self.snapshot["accounts"]:
+            snap = self.snapshot
+            org_uuids = snap["org_uuids"]
+            for num, email, is_active, display, _last_good, alias, disabled, fetched_at in snap["accounts"]:
                 item = rumps.MenuItem(
                     "    " + format_account_label(
                         num, email, display, alias=alias, disabled=disabled, fetched_at=fetched_at
                     ),
-                    callback=self._make_switch_to(num),
+                    callback=self._make_switch_to(num, email, org_uuids[num]),
                 )
                 item.state = 1 if is_active else 0
                 items.append(item)
@@ -1163,25 +1175,27 @@ def run(switcher) -> int:
         def _codex_account_items(self, rumps):
             rows = codex_account_rows(getattr(self, "_codex_account_usage", None))
             items = []
-            for label, is_live, target in rows:
+            for row in rows:
                 item = rumps.MenuItem(
-                    "    " + label,
-                    callback=(lambda _s: None) if is_live else self._make_codex_switch(target))
-                item.state = 1 if is_live else 0
+                    "    " + row.label,
+                    callback=(lambda _s: None) if row.is_live
+                    else self._make_codex_switch(row.target, row.account_key))
+                item.state = 1 if row.is_live else 0
                 items.append(item)
-            if rows and not any(is_live for _label, is_live, _target in rows):
+            if rows and not any(row.is_live for row in rows):
                 items.append(rumps.MenuItem("    Save current Codex login",
                                             callback=self.on_codex_add))
             return items
 
-        def _make_codex_switch(self, target):
+        def _make_codex_switch(self, target, account_key):
             def handler(_sender):
                 import rumps
                 from claude_swap import codex_accounts
                 try:
-                    slot = codex_accounts.switch(target)
+                    slot = codex_accounts.switch(target, expected_key=account_key)
                 except (OSError, codex_accounts.CodexAccountError) as e:
                     rumps.notification("agent-swap", "Codex switch failed", str(e))
+                    self.refresh_async()
                     return
                 rumps.notification(
                     "agent-swap", "Codex account switched",
@@ -1239,23 +1253,29 @@ def run(switcher) -> int:
 
         def _remove_menu(self, rumps):
             menu = rumps.MenuItem("Remove")
-            accounts = self.snapshot["accounts"]
+            snap = self.snapshot
+            accounts, org_uuids = snap["accounts"], snap["org_uuids"]
             if not accounts:
                 menu.add(rumps.MenuItem("No managed accounts", callback=None))
             for num, email, _is_active, _display, _last_good, alias, _disabled, _fetched_at in accounts:
                 label = f"{num}  {alias}  ({email})" if alias else f"{num}  {email}"
-                menu.add(rumps.MenuItem(label, callback=self._make_remove(num, label.strip())))
+                menu.add(rumps.MenuItem(
+                    label,
+                    callback=self._make_remove(num, email, org_uuids[num], label.strip())))
             return menu
 
         def _disable_menu(self, rumps):
             menu = rumps.MenuItem("Disable / enable")
-            accounts = self.snapshot["accounts"]
+            snap = self.snapshot
+            accounts, org_uuids = snap["accounts"], snap["org_uuids"]
             if not accounts:
                 menu.add(rumps.MenuItem("No managed accounts", callback=None))
             for num, email, _is_active, _display, _last_good, alias, disabled, _fetched_at in accounts:
                 name = f"{alias}  ({email})" if alias else email
                 item = rumps.MenuItem(
-                    f"{num}  {name}", callback=self._make_toggle_disabled(num, disabled)
+                    f"{num}  {name}",
+                    callback=self._make_toggle_disabled(
+                        num, email, org_uuids[num], disabled),
                 )
                 # A check-mark reads as "held out of rotation" — same glyph the
                 # active row uses, but here it means disabled, not selected.
@@ -1364,6 +1384,21 @@ def run(switcher) -> int:
                 rumps.alert(title="agent-swap", message=str(e))
                 return False
 
+        def _for_shown_account(self, num, email, org_uuid, fn):
+            """``fn`` as a guarded action that runs only while ``num`` is still ``email``."""
+
+            def action():
+                require_shown_account(self.switcher, str(num), email, org_uuid)
+                fn()
+
+            def guarded():
+                done = self._guard(action)
+                if not done:
+                    self.refresh_async()
+                return done
+
+            return guarded
+
         def _notify_switched(self):
             rumps.notification(
                 "agent-swap",
@@ -1371,9 +1406,12 @@ def run(switcher) -> int:
                 "Switch takes effect within ~30s — restart Claude Code to apply immediately.",
             )
 
-        def _make_switch_to(self, num):
+        def _make_switch_to(self, num, email, org_uuid):
+            switch = self._for_shown_account(
+                num, email, org_uuid, lambda: self.switcher.switch_to(str(num)))
+
             def cb(_sender):
-                if self._guard(lambda: self.switcher.switch_to(str(num))):
+                if switch():
                     self._notify_switched()
                     self.refresh_async()
             return cb
@@ -1385,25 +1423,30 @@ def run(switcher) -> int:
                     self.refresh_async()
             return cb
 
-        def _make_remove(self, num, label=None):
+        def _make_remove(self, num, email, org_uuid, label):
+            remove = self._for_shown_account(
+                num, email, org_uuid,
+                lambda: self.switcher.remove_account(str(num), assume_yes=True))
+
             def cb(_sender):
                 if rumps.alert(
                     title="Remove account",
-                    message=f"Remove account {label or num}?",
+                    message=f"Remove account {label}?",
                     ok="Remove",
                     cancel="Cancel",
                 ) == 1:  # 1 == OK
-                    if self._guard(lambda: self.switcher.remove_account(str(num), assume_yes=True)):
+                    if remove():
                         self.refresh_async()
             return cb
 
-        def _make_toggle_disabled(self, num, disabled):
+        def _make_toggle_disabled(self, num, email, org_uuid, disabled):
             # `disabled` is this row's current state; selecting it flips it.
-            target = not disabled
+            toggle = self._for_shown_account(
+                num, email, org_uuid,
+                lambda: self.switcher.set_account_disabled(str(num), not disabled))
+
             def cb(_sender):
-                if self._guard(
-                    lambda: self.switcher.set_account_disabled(str(num), target)
-                ):
+                if toggle():
                     self.refresh_async()
             return cb
 

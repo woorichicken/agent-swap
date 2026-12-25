@@ -1,0 +1,259 @@
+"""The menu bar app's callbacks, driven through a stand-in for ``rumps``.
+
+The app class lives inside ``menubar.run``; these tests let ``run`` build it
+against fake GUI modules and then press its menu rows. Background workers are
+queued and run on demand, so nothing here waits or races.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import types
+
+import pytest
+
+from claude_swap import codex_accounts, menubar
+from tests.test_autoswitch import EngineHarness
+from tests.test_codex_accounts import PERSONAL, WORK, _auth, _two_saved
+
+
+class FakeMenuItem:
+    def __init__(self, title, callback=None, **_kwargs):
+        self.title = title
+        self.callback = callback
+        self.state = 0
+        self.children = []
+
+    def add(self, item):
+        self.children.append(item)
+
+
+class FakeTimer:
+    def __init__(self, callback, interval):
+        self.callback = callback
+        self.interval = interval
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+
+class Gui:
+    """What the user sees and answers, plus the queued background workers."""
+
+    def __init__(self):
+        self.app = None
+        self.alerts: list[str] = []
+        self.notifications: list[tuple[str, str, str]] = []
+        self.workers: list = []
+
+    def alert(self, title=None, message="", ok=None, cancel=None):
+        self.alerts.append(message)
+        return 1
+
+    def notification(self, title, subtitle, message):
+        self.notifications.append((title, subtitle, message))
+
+    def run_workers(self):
+        while self.workers:
+            self.workers.pop(0)()
+
+    def rows(self):
+        def walk(items):
+            for item in items:
+                if item is not None:
+                    yield item
+                    yield from walk(item.children)
+        return list(walk(self.app.menu.items))
+
+    def row(self, text, *, under=None):
+        items = self.rows()
+        if under is not None:
+            items = next(i for i in items if i.title == under).children
+        return next(i for i in items if i is not None and text in i.title)
+
+    def click(self, text, *, under=None):
+        item = self.row(text, under=under)
+        item.callback(item)
+
+
+def _fake_rumps(gui: Gui) -> types.ModuleType:
+    class Menu:
+        def __init__(self):
+            self.items = []
+
+        def clear(self):
+            self.items = []
+
+    class App:
+        def __init__(self, title, quit_button=None):
+            self.title = title
+            self._fake_menu = Menu()
+
+        @property
+        def menu(self):
+            return self._fake_menu
+
+        @menu.setter
+        def menu(self, items):
+            self._fake_menu.items = list(items)
+
+        def run(self):
+            gui.app = self
+
+    module = types.ModuleType("rumps")
+    module.App = App
+    module.MenuItem = FakeMenuItem
+    module.Timer = FakeTimer
+    module.alert = gui.alert
+    module.notification = gui.notification
+    module.rumps = types.SimpleNamespace(NSApp=types.SimpleNamespace())
+    return module
+
+
+@pytest.fixture
+def gui(monkeypatch):
+    gui = Gui()
+
+    class QueuedThread:
+        def __init__(self, target, args=(), daemon=None):
+            self._run = lambda: target(*args)
+
+        def start(self):
+            gui.workers.append(self._run)
+
+    appkit = types.ModuleType("AppKit")
+    appkit.NSApplicationActivationPolicyAccessory = 1
+    appkit.NSApplication = types.SimpleNamespace(
+        sharedApplication=lambda: types.SimpleNamespace(
+            setActivationPolicy_=lambda _policy: None))
+    monkeypatch.setitem(sys.modules, "rumps", _fake_rumps(gui))
+    monkeypatch.setitem(sys.modules, "AppKit", appkit)
+    monkeypatch.setattr("claude_swap.app_bundle.maybe_reexec", lambda _dir: None)
+    monkeypatch.setattr("claude_swap.app_bundle.in_bundle", lambda: True)
+    monkeypatch.setattr("claude_swap.agent_usage.read_other_agents", lambda **_k: {})
+    monkeypatch.setattr(menubar, "framework_build_warning", lambda: None)
+    monkeypatch.setattr(menubar, "agent_icon_path", lambda *_a: None)
+    monkeypatch.setattr(menubar, "threading", types.SimpleNamespace(
+        Thread=QueuedThread, Lock=threading.Lock))
+    return gui
+
+
+@pytest.fixture
+def accounts(temp_home):
+    """a@ in slot 1 (live), b@ in slot 2, c@ in slot 3; usage is never fetched."""
+    harness = EngineHarness(temp_home)
+    for number, email in ((1, "a@example.com"), (2, "b@example.com"), (3, "c@example.com")):
+        harness.seed(number, email)
+    harness.make_live("a@example.com", 1)
+    switcher = harness.switcher
+    read_store = switcher.accounts_snapshot
+    switcher.accounts_snapshot = lambda fetch=None: read_store(fetch=set())
+    return switcher
+
+
+@pytest.fixture
+def app(gui, accounts):
+    menubar.run(accounts)
+    gui.run_workers()
+    gui.app.on_sync_tick(None)
+    return gui.app
+
+
+def _emails(switcher) -> dict[str, str]:
+    return {num: acc["email"]
+            for num, acc in switcher._get_sequence_data()["accounts"].items()}
+
+
+REMOVE = "Remove"
+DISABLE = "Disable / enable"
+
+
+def test_remove_row_removes_the_account_it_shows(app, gui, accounts):
+    gui.click("b@example.com", under=REMOVE)
+
+    assert _emails(accounts) == {"1": "a@example.com", "3": "c@example.com"}
+
+
+def test_remove_row_refuses_after_the_numbers_were_swapped(app, gui, accounts):
+    accounts.swap_accounts("2", "3")
+
+    gui.click("b@example.com", under=REMOVE)
+
+    assert _emails(accounts) == {
+        "1": "a@example.com", "2": "c@example.com", "3": "b@example.com"}
+    assert "no longer b@example.com" in gui.alerts[-1]
+    gui.run_workers()
+    gui.app.on_sync_tick(None)
+    assert gui.row("c@example.com", under=REMOVE).title.startswith("2")
+
+
+def test_switch_row_refuses_after_the_numbers_were_swapped(app, gui, accounts, monkeypatch):
+    switched = []
+    monkeypatch.setattr(accounts, "switch_to", switched.append)
+    gui.click("3  c@example.com")
+    accounts.swap_accounts("2", "3")
+
+    gui.click("2  b@example.com")
+
+    assert switched == ["3"]
+    assert "no longer b@example.com" in gui.alerts[-1]
+
+
+def test_disable_row_refuses_after_the_numbers_were_swapped(app, gui, accounts):
+    accounts.swap_accounts("2", "3")
+
+    gui.click("b@example.com", under=DISABLE)
+
+    disabled = [acc["email"] for acc in accounts._get_sequence_data()["accounts"].values()
+                if acc.get("disabled")]
+    assert disabled == []
+
+
+def test_disable_row_still_works_when_nothing_moved(app, gui, accounts):
+    gui.click("b@example.com", under=DISABLE)
+
+    assert accounts._get_sequence_data()["accounts"]["2"]["disabled"] is True
+
+
+@pytest.fixture
+def codex_logins(gui, accounts, tmp_path, monkeypatch):
+    """me@gmail.com saved as 1 and live, me@company.dev saved as 2."""
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(codex_accounts, "read_slot_usage",
+                        lambda _slot, **_k: {"status": "unavailable"})
+    monkeypatch.setattr("claude_swap.agent_usage.read_other_agents",
+                        lambda **_k: {"codex": {}})
+    monkeypatch.setattr("claude_swap.agent_usage.agent_menu_rows",
+                        lambda _agent, _reading: ("", []))
+    _two_saved(home, tmp_path)
+    return home
+
+
+def _live_email() -> str:
+    return codex_accounts.live_identity().email
+
+
+def test_codex_row_switches_to_the_login_it_shows(codex_logins, app, gui):
+    gui.click(WORK[0])
+
+    assert _live_email() == WORK[0]
+
+
+def test_codex_row_refuses_after_its_number_went_to_another_login(
+    codex_logins, app, gui, tmp_path,
+):
+    codex_accounts.remove("2")
+    other = tmp_path / "third.json"
+    other.write_bytes(_auth("third@example.com", "acct-third", "t1"))
+    assert codex_accounts.add(other)[0].number == 2
+
+    gui.click(WORK[0])
+
+    assert _live_email() == PERSONAL[0]
+    assert gui.notifications[-1][1] == "Codex switch failed"

@@ -398,7 +398,7 @@ def test_menubar_rows_check_the_live_login(codex_home, tmp_path):
 
     rows = codex_account_rows()
 
-    assert rows == [
+    assert [row[:3] for row in rows] == [
         ("1  me@gmail.com  (plus)", True, "1"),
         ("2  me@company.dev  (plus)", False, "2"),
     ]
@@ -478,8 +478,10 @@ def test_menubar_row_carries_usage_like_claude_rows(codex_home, tmp_path):
 
     rows = codex_account_rows(usage, now=1_000_000)
 
-    assert rows[0] == ("1  me@gmail.com  (plus)  7d 24% (5d 8h)", True, "1")
-    assert rows[1] == ("2  me@company.dev  (plus)", False, "2")
+    assert rows[0] == ("1  me@gmail.com  (plus)  7d 24% (5d 8h)", True, "1",
+                       ("acct-personal", "me@gmail.com"))
+    assert rows[1] == ("2  me@company.dev  (plus)", False, "2",
+                       ("acct-work", "me@company.dev"))
 
 
 def _usage(*percents: float) -> dict:
