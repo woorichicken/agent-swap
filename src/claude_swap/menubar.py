@@ -52,6 +52,8 @@ STRATEGY_LABELS: dict[str, str] = {
 
 # A stuck switch must not make the app impossible to quit.
 QUIT_WAIT_LIMIT_S = 60.0
+# An idle auto-switch engine ends within a moment; that wait needs no notice.
+QUIT_NOTICE_AFTER_S = 1.0
 
 
 def threshold_choices(current: float | None) -> list[float]:
@@ -813,6 +815,7 @@ def run(switcher) -> int:
             # Auto-switch engine (the same one `cswap auto` runs), hosted in a
             # background thread while enabled.
             self._engine = None
+            self._engines_running = 0  # a stopped one still finishes its tick
             self._core_settings_mtime: int | None = None
             self._engine_events: list = []
             self._codex_notes: list[str] = []
@@ -1077,6 +1080,8 @@ def run(switcher) -> int:
                 "Auto-switch: engine started (threshold %g%%, strategy %s)",
                 engine.settings.threshold, engine.settings.strategy,
             )
+            with self._event_lock:
+                self._engines_running += 1
             threading.Thread(target=self._run_engine, args=(engine,), daemon=True).start()
 
         def _run_engine(self, engine):
@@ -1084,6 +1089,9 @@ def run(switcher) -> int:
                 engine.run_loop()
             except Exception:
                 self.switcher._logger.warning("auto-switch engine crashed", exc_info=True)
+            finally:
+                with self._event_lock:
+                    self._engines_running -= 1
 
         def _stop_engine(self):
             if self._engine is not None:
@@ -1689,11 +1697,14 @@ def run(switcher) -> int:
             self._quit_when_idle()
 
         def _quit_when_idle(self):
-            """Quit, or leave it to a later sync tick while a switch is half done:
-            quitting kills its thread."""
+            """Quit, or leave it to a later sync tick while a switch may be half
+            done: quitting kills its thread."""
             waited = time.monotonic() - self._quit_asked_at
-            if self._is_switching() and waited < QUIT_WAIT_LIMIT_S:
-                self._tell_quit_waits("A switch")
+            if self._may_be_switching() and waited < QUIT_WAIT_LIMIT_S:
+                if self._is_switching():
+                    self._tell_quit_waits("A switch")
+                elif waited >= QUIT_NOTICE_AFTER_S:
+                    self._tell_quit_waits("An auto-switch check")
                 return
             self._drain_switch_reports()
             rumps.quit_application()
@@ -1709,6 +1720,10 @@ def run(switcher) -> int:
         def _is_switching(self) -> bool:
             with self._event_lock:
                 return self._switching
+
+        def _may_be_switching(self) -> bool:
+            with self._event_lock:
+                return self._switching or self._engines_running > 0
 
         def _make_toggle_agent(self, agent):
             def cb(_sender):

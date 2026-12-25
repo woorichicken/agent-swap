@@ -755,3 +755,36 @@ def test_a_switch_report_that_cannot_be_shown_loses_nothing_else(app, gui, accou
     _press(gui, "Rotate to next")
 
     assert shown == ["All accounts exhausted"]
+
+
+@pytest.mark.parametrize("turned_off_first", [False, True])
+def test_quit_lets_the_auto_switch_engine_finish_its_tick(
+    engines, app, gui, accounts, turned_off_first,
+):
+    gui.click("Enabled", under=AUTO_SWITCH)  # its thread is queued, so its tick is not over
+    if turned_off_first:
+        gui.click("Enabled", under=AUTO_SWITCH)
+
+    gui.click(QUIT)
+    app.on_sync_tick(None)
+    assert engines[-1].stopped is True
+    assert gui.quits == 0
+
+    gui.run_workers()
+    app.on_sync_tick(None)
+    assert gui.quits == 1
+
+
+def test_quit_says_why_it_waits_once_a_check_takes_long(engines, app, gui, monkeypatch):
+    monkeypatch.setattr(menubar, "QUIT_NOTICE_AFTER_S", 60.0)
+    gui.click("Enabled", under=AUTO_SWITCH)
+    gui.click(QUIT)
+    app.on_sync_tick(None)
+    assert _said(gui) == []
+
+    monkeypatch.setattr(menubar, "QUIT_NOTICE_AFTER_S", 0.0)
+    app.on_sync_tick(None)
+    app.on_sync_tick(None)
+
+    assert _said(gui) == ["Quitting soon"]
+    assert gui.quits == 0
