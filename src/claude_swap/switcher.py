@@ -8006,6 +8006,9 @@ class ClaudeAccountSwitcher:
                     except Exception:
                         pass  # Ignore errors during purge
 
+                for num in nums:
+                    self._store.delete_previous_backup(num, email)
+
                 # macOS Keychain items via `security` (current macOS backend).
                 if self.platform == Platform.MACOS:
                     for username in usernames:
