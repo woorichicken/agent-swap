@@ -32,6 +32,9 @@ if TYPE_CHECKING:
 
 FORMAT_VERSION = 1
 
+# The longest file name an account is stored under has to fit in one.
+_NAME_MAX_BYTES = 255
+
 _PLATFORM_TAG = {
     Platform.MACOS: "macos",
     Platform.LINUX: "linux",
@@ -75,6 +78,11 @@ def _validate_imported_account(switcher: ClaudeAccountSwitcher, account: dict) -
     if isinstance(raw_number, bool) or not isinstance(raw_number, int) or raw_number < 1:
         raise TransferError(
             f"invalid slot number in imported account ({email}): {raw_number!r}"
+        )
+
+    if len(f".claude-config-{raw_number}-{email}.json".encode()) > _NAME_MAX_BYTES:
+        raise TransferError(
+            f"slot number and email in imported account are too long: {email[:40]}…"
         )
 
     # Org/uuid/added must be strings (or absent). A list/dict here would
@@ -354,7 +362,7 @@ def import_accounts(
 
     try:
         envelope = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:  # also a number with too many digits to parse
         raise TransferError(f"export file is not valid JSON: {exc}")
 
     if not isinstance(envelope, dict):

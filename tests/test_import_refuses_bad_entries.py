@@ -99,3 +99,25 @@ def test_control_every_kind_of_login(switcher, import_entries, credentials):
     import_entries(_entry(2, "b@example.com", credentials))
 
     assert _emails(switcher) == ["a@example.com", "b@example.com"]
+
+
+@pytest.mark.parametrize("digits", [300, 5000])
+def test_a_slot_number_no_file_name_can_hold(
+    temp_home, switcher, import_entries, digits
+):
+    source = temp_home / "backup.cswap"
+    document = json.dumps({"version": 1, "accounts": [
+        _entry(2, "b@example.com"), _entry(3, "c@example.com"),
+    ]})
+    source.write_text(document.replace('"number": 3', f'"number": {"9" * digits}'))
+
+    with pytest.raises(TransferError):
+        import_accounts(switcher, str(source))
+
+    assert _emails(switcher) == ["a@example.com"]
+
+
+def test_control_a_large_slot_number(switcher, import_entries):
+    import_entries(_entry(12345, "b@example.com"))
+
+    assert _emails(switcher) == ["a@example.com", "b@example.com"]
