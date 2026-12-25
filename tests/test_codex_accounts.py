@@ -1095,3 +1095,40 @@ def test_a_reading_still_counts_while_its_account_keeps_the_number(
     usage = codex_accounts.read_all_usage()
 
     assert codex_accounts.auto_switch(99, usage).number == 2
+
+
+def _slot_usage_from(monkeypatch, primary, secondary) -> dict:
+    import urllib.request
+
+    window = {"limit_window_seconds": 18000, "reset_at": 1_000_000}
+    limits = {
+        key: None if percent == "absent" else {**window, "used_percent": percent}
+        for key, percent in (("primary_window", primary), ("secondary_window", secondary))
+    }
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda _request, timeout: _FakeResponse({"rate_limit": limits}))
+    return codex_accounts.read_slot_usage(codex_accounts.resolve("2"))
+
+
+@pytest.mark.parametrize("primary, secondary, target", [
+    (5, None, None),  # the weekly limit exists, its value was not sent
+    (None, 5, None),
+    (5, "absent", 2),  # a plan with a single limit
+    (5, 20, 2),
+])
+def test_auto_target_needs_every_limit_of_the_other_login(
+    codex_home, tmp_path, monkeypatch, primary, secondary, target,
+):
+    _two_saved(codex_home, tmp_path)
+    usage = {1: _usage(100), 2: _slot_usage_from(monkeypatch, primary, secondary)}
+
+    assert codex_accounts.pick_auto_target(usage, live_number=1, threshold=99) == target
+
+
+def test_a_live_login_at_the_line_moves_even_when_its_other_limit_is_unread(
+    codex_home, tmp_path, monkeypatch,
+):
+    _two_saved(codex_home, tmp_path)
+    usage = {1: _slot_usage_from(monkeypatch, 100, None), 2: _usage(5)}
+
+    assert codex_accounts.pick_auto_target(usage, live_number=1, threshold=99) == 2
