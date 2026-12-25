@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -1974,3 +1975,42 @@ class TestAdopt:
         store.adopt({"2": (USAGE, 0.0)}, IDENT)
         row = json.loads(store.path.read_text(encoding="utf-8"))["accounts"]["2"]
         assert (row["email"], row["organizationUuid"]) == IDENT["2"]
+
+
+class TestAResponseWithoutAnyWindow:
+    def test_it_does_not_wipe_a_trusted_reading(self, store, clock):
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT)
+        clock.advance(60)
+
+        store.record({"1": FetchRecord(usage=None)}, IDENT)
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.decision_value() == USAGE
+        assert entry.age_s == 60.0
+        assert entry.last_error == "bad-response"
+
+    @pytest.mark.parametrize("reset_in, kept", [(60, False), (3000, True)])
+    @pytest.mark.parametrize("window", ["five_hour", "scoped"])
+    def test_it_keeps_a_full_reading_only_until_a_window_resets(
+        self, store, clock, window, reset_in, kept,
+    ):
+        resets_at = datetime.fromtimestamp(clock.now + reset_in, timezone.utc).isoformat()
+        full = {"pct": 100.0, "resets_at": resets_at}
+        reading = {"seven_day": {"pct": 10.0}}
+        reading[window] = [{"name": "Fable", **full}] if window == "scoped" else full
+        store.record({"1": FetchRecord(usage=reading)}, IDENT)
+        clock.advance(120)
+
+        store.record({"1": FetchRecord(usage=None)}, IDENT)
+
+        assert store.entries(IDENT)["1"].last_good == (reading if kept else None)
+
+    def test_it_replaces_a_reading_too_old_to_trust(self, store, clock):
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT)
+        clock.advance(TRUST_MAX_AGE_S + 1)
+
+        store.record({"1": FetchRecord(usage=None)}, IDENT)
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.last_good is None
+        assert entry.last_error is None

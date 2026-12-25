@@ -1162,6 +1162,13 @@ class UsageStore:
                     row["rejectedFingerprint"] = rec.rejected_fp
                 return
             row["lastAttemptAt"] = now
+            if (
+                rec.error is None
+                and rec.usage is None
+                and _still_describes_the_account(row, now)
+            ):
+                rec = replace(rec, error="bad-response")
+                row["authDeadStrikes"] = 0
             if rec.error is None:
                 row["lastGood"] = rec.usage
                 row["fetchedAt"] = now
@@ -1342,6 +1349,21 @@ class UsageStore:
             row["backoffUntil"] = None
 
         self._mutate(identities, nums, apply)
+
+
+def _still_describes_the_account(row: dict, now: float) -> bool:
+    fetched_at = _num_or_none(row.get("fetchedAt"))
+    return (
+        isinstance(row.get("lastGood"), dict)
+        and fetched_at is not None
+        and now - fetched_at <= TRUST_MAX_AGE_S
+        and not _a_window_has_reset(row["lastGood"], now)
+    )
+
+
+def _a_window_has_reset(usage: dict, now: float) -> bool:
+    resets = (parse_reset_ts(at) for _, _, at in oauth.relevant_windows(usage, ("all",)))
+    return any(ts is not None and ts <= now for ts in resets)
 
 
 def _num_or_none(value: object) -> float | None:
