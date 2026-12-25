@@ -1258,6 +1258,7 @@ class ClaudeAccountSwitcher:
         config_b = self._read_account_config(num_b, email_b)
 
         staging: dict[str, Path] = {}
+        exchange_started = False
         try:
             if email_a == email_b:
                 # Same email: the two slots' backup keys fully overlap, so
@@ -1272,6 +1273,7 @@ class ClaudeAccountSwitcher:
             # Move each session profile to its owner's new slot key. When both
             # accounts share an email the two paths swap directly, so stage the
             # first through a temporary name.
+            exchange_started = True
             self._swap_session_dirs(num_a, email_a, num_b, email_b)
 
             # Set each destination key to its owner's exact state: write
@@ -1317,6 +1319,9 @@ class ClaudeAccountSwitcher:
             # The commit point: _write_json's rename publishes the swap.
             self._write_json(self.sequence_file, data)
         except BaseException:
+            if not exchange_started:
+                self._discard_staging(staging)
+                raise
             self._rollback_swap(
                 num_a, email_a, creds_a, config_a,
                 num_b, email_b, creds_b, config_b,
