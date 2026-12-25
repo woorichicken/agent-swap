@@ -3926,12 +3926,21 @@ class ClaudeAccountSwitcher:
             data = self._get_sequence_data()  # Re-read after migration
         return data
 
+    @staticmethod
+    def _saved_organization(config_text: str) -> tuple[str, str] | None:
+        """(uuid, name) recorded in a slot's saved config, if it names one."""
+        try:
+            saved = json.loads(config_text or "{}").get("oauthAccount") or {}
+            uuid = saved.get("organizationUuid")
+        except (json.JSONDecodeError, AttributeError):
+            return None
+        return (uuid, saved.get("organizationName") or "") if uuid else None
+
     def _migrate_org_fields(self) -> None:
         """Backfill organizationUuid/Name for accounts added before org support.
 
-        For the currently active account, reads org info from the live config
-        (which is authoritative). For inactive accounts, falls back to backup
-        configs. Writes updated fields back to sequence.json.
+        The slot's own saved config answers first; the live config fills in
+        for the active account when the saved one names no organization.
         """
         data = self._get_sequence_data()
         if not data:
@@ -3960,27 +3969,23 @@ class ClaudeAccountSwitcher:
 
             email = account.get("email", "")
 
-            # For the active account, prefer live config (backup may lack org fields)
+            # The same email can be live in another organization, so the live
+            # config only answers for a slot saved without one.
+            config_text = self._read_account_config(num, email)
+            saved_org = self._saved_organization(config_text)
+            if saved_org:
+                account["organizationUuid"], account["organizationName"] = saved_org
+                updated = True
+                continue
+
             if email == live_email and live_email:
                 account["organizationUuid"] = live_org_uuid
                 account["organizationName"] = live_org_name
                 updated = True
                 continue
 
-            # For inactive accounts, fall back to backup config
-            config_text = self._read_account_config(num, email)
-            if config_text:
-                try:
-                    config_data = json.loads(config_text)
-                    oauth = config_data.get("oauthAccount", {})
-                    account["organizationUuid"] = oauth.get("organizationUuid", "") or ""
-                    account["organizationName"] = oauth.get("organizationName", "") or ""
-                except (json.JSONDecodeError, AttributeError):
-                    account["organizationUuid"] = ""
-                    account["organizationName"] = ""
-            else:
-                account["organizationUuid"] = ""
-                account["organizationName"] = ""
+            account["organizationUuid"] = ""
+            account["organizationName"] = ""
             updated = True
 
         if updated:
