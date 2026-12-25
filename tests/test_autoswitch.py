@@ -7683,3 +7683,41 @@ class TestTheUserActsDuringATick:
         assert outcome is TickOutcome.NO_ACTION
         assert harness.active_number() == 1
         assert self._reasons(harness) == ["no-viable-target"]
+
+
+class TestAnUnreadableCredentialKeepsItsQuarantine:
+    BELOW = {"1": _usage(10), "2": _usage(0), "3": _usage(50)}
+    OVER = {"1": _usage(95), "2": _usage(0), "3": _usage(50)}
+
+    @pytest.mark.skipif(
+        os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions (non-root)")
+    def test_a_read_that_fails_once_does_not_release_it(self, harness):
+        harness.engine._quarantine("2", "b@example.com", "identity-conflict")
+        stored = harness.switcher._backup_enc_path("2", "b@example.com")
+        stored.chmod(0o000)
+        try:
+            harness.tick_with_usage(self.BELOW)
+        finally:
+            stored.chmod(0o600)
+
+        assert harness.tick_with_usage(self.OVER) is TickOutcome.SWITCHED
+
+        assert harness.active_number() == 3
+        assert "2" in harness.state()["quarantine"]
+
+    def test_a_backed_off_keychain_releases_nobody(self, harness, monkeypatch):
+        from claude_swap.credentials import KeychainBackedOff
+
+        for number, email in (("2", "b@example.com"), ("3", "c@example.com")):
+            harness.engine._quarantine(number, email, "invalid_grant")
+            harness.switcher._backup_enc_path(number, email).unlink()
+
+        def backed_off(*_args, **_kwargs):
+            raise KeychainBackedOff("backed off after a failure")
+
+        harness.switcher.platform = Platform.MACOS
+        monkeypatch.setattr(harness.switcher._store, "_kc_read_backup", backed_off)
+
+        state = harness.engine._release_recovered_quarantines(harness.engine._read_state())
+
+        assert set(state["quarantine"]) == {"2", "3"}
