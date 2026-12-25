@@ -50,6 +50,10 @@ STRATEGY_LABELS: dict[str, str] = {
 }
 
 
+# A stuck switch must not make the app impossible to quit.
+QUIT_WAIT_LIMIT_S = 60.0
+
+
 def threshold_choices(current: float | None) -> list[float]:
     """The menu's switch-at lines, with the configured one always among them."""
     choices = set(AUTO_THRESHOLD_CHOICES)
@@ -812,6 +816,10 @@ def run(switcher) -> int:
             self._core_settings_mtime: int | None = None
             self._engine_events: list = []
             self._codex_notes: list[str] = []
+            self._switching = False
+            self._switch_reports: list = []  # callables for the UI thread
+            self._quit_asked_at: float | None = None
+            self._quit_wait_told = False
             self._event_lock = threading.Lock()
             self.rebuild_menu()
             # Background display refresh on the user's interval, plus a fast
@@ -1015,12 +1023,16 @@ def run(switcher) -> int:
                 self.refresh_async()
 
         def on_sync_tick(self, _timer):
+            if self._quit_asked_at is not None:
+                self._quit_when_idle()
+                return
             self._follow_core_settings()
             if self._dirty:
                 self._dirty = False
                 self.rebuild_menu()
             self._detect_active_change()
             self._drain_engine_events()
+            self._drain_switch_reports()
 
         def _detect_active_change(self):
             # Reflect account switches from any source (menu, CLI, auto engine)
@@ -1047,7 +1059,7 @@ def run(switcher) -> int:
         # ---- auto-switch engine ----------------------------------------------
         def _start_engine(self):
             """Run the core AutoSwitchEngine (live) in a background thread."""
-            if self._engine is not None:
+            if self._engine is not None or self._quit_asked_at is not None:
                 return
             try:
                 engine = AutoSwitchEngine(
@@ -1131,6 +1143,15 @@ def run(switcher) -> int:
                     # engine emits it once per run; dropping it would leave a
                     # menu-bar user with a silently inert filter.
                     rumps.notification("agent-swap", "Configuration warning", ev.human())
+
+        def _drain_switch_reports(self):
+            with self._event_lock:
+                reports, self._switch_reports = self._switch_reports, []
+            for report in reports:
+                try:
+                    report()
+                except Exception:
+                    self.switcher._logger.warning("menubar switch report failed", exc_info=True)
 
         def _threshold(self) -> float:
             """Current auto-switch threshold from core settings (for the menu)."""
@@ -1484,10 +1505,53 @@ def run(switcher) -> int:
                 ]),
             )
 
+        def _switch_async(self, switch):
+            """Run ``switch`` off the UI thread, since it can wait for a lock;
+            its outcome is shown on the next sync tick."""
+            if self._quit_asked_at is not None:
+                return
+            with self._event_lock:
+                already, self._switching = self._switching, True
+            if already:
+                rumps.notification(
+                    "agent-swap", "Claude account not switched",
+                    "Another switch is still running.")
+                return
+            threading.Thread(target=self._switch_worker, args=(switch,), daemon=True).start()
+
+        def _refused_while_switching(self) -> bool:
+            """A change to the accounts would wait for the switch's lock and
+            freeze the menu, so it is turned down instead."""
+            with self._event_lock:
+                switching = self._switching
+            if switching:
+                rumps.notification(
+                    "agent-swap", "Accounts not changed",
+                    "A switch is still running. Try again when it has finished.")
+            return switching
+
+        def _switch_worker(self, switch):
+            try:
+                result = switch()
+                if result["reason"] == "unmanaged-account":
+                    self.switcher.add_account()
+                report = lambda: self._report_switch(result)
+            except Exception as e:
+                message = str(e) or type(e).__name__
+                if not isinstance(e, ClaudeSwitchError):
+                    self.switcher._logger.warning("menubar switch failed", exc_info=True)
+                report = lambda: self._report_switch_failure(message)
+            with self._event_lock:
+                self._switch_reports.append(report)
+                self._switching = False
+
+        def _report_switch_failure(self, message):
+            self.refresh_async()
+            rumps.notification("agent-swap", "Claude account not switched", message)
+
         def _report_switch(self, result):
             """Say what a switch did: it can end without changing the account."""
             if result["reason"] == "unmanaged-account":
-                self.switcher.add_account()
                 rumps.notification(
                     "agent-swap",
                     "Claude account not switched",
@@ -1502,19 +1566,19 @@ def run(switcher) -> int:
             self.refresh_async()
 
         def _make_switch_to(self, num, email, org_uuid):
-            switch = self._for_shown_account(
-                num, email, org_uuid,
-                lambda: self._report_switch(
-                    self.switcher.switch_to(str(num), json_output=True)))
-            return lambda _sender: switch()
+            def switch():
+                require_shown_account(self.switcher, str(num), email, org_uuid)
+                return self.switcher.switch_to(str(num), json_output=True)
+
+            return lambda _sender: self._switch_async(switch)
 
         def _switch(self, strategy):
             def switch():
                 models = parse_model_names(load_settings(self.switcher.backup_dir).model)
-                self._report_switch(self.switcher.switch(
-                    strategy=strategy, json_output=True, models=models))
+                return self.switcher.switch(
+                    strategy=strategy, json_output=True, models=models)
 
-            return lambda _sender: self._guard(switch)
+            return lambda _sender: self._switch_async(switch)
 
         def _make_remove(self, num, email, org_uuid, label):
             remove = self._for_shown_account(
@@ -1522,6 +1586,8 @@ def run(switcher) -> int:
                 lambda: self.switcher.remove_account(str(num), assume_yes=True))
 
             def cb(_sender):
+                if self._refused_while_switching():
+                    return
                 if rumps.alert(
                     title="Remove account",
                     message=f"Remove account {label}?",
@@ -1539,15 +1605,21 @@ def run(switcher) -> int:
                 lambda: self.switcher.set_account_disabled(str(num), not disabled))
 
             def cb(_sender):
+                if self._refused_while_switching():
+                    return
                 if toggle():
                     self.refresh_async()
             return cb
 
         def on_add_login(self, _sender):
+            if self._refused_while_switching():
+                return
             if self._guard(self.switcher.add_account):
                 self.refresh_async()
 
         def on_add_token(self, _sender):
+            if self._refused_while_switching():
+                return
             # A menu-bar (accessory) app isn't the active app, so a modal
             # rumps.Window can render black/blank until we bring the app
             # forward. Activate before showing the input dialogs.
@@ -1581,6 +1653,8 @@ def run(switcher) -> int:
             subprocess.run(["open", "-R", str(target)], check=False)
 
         def on_refresh_creds(self, _sender):
+            if self._refused_while_switching():
+                return
             if self.switcher._get_current_account() is None:
                 rumps.alert(title="agent-swap",
                             message="No active Claude Code login detected. Log in first.")
@@ -1610,7 +1684,31 @@ def run(switcher) -> int:
 
         def on_quit(self, _sender):
             self._stop_engine()
+            if self._quit_asked_at is None:
+                self._quit_asked_at = time.monotonic()
+            self._quit_when_idle()
+
+        def _quit_when_idle(self):
+            """Quit, or leave it to a later sync tick while a switch is half done:
+            quitting kills its thread."""
+            waited = time.monotonic() - self._quit_asked_at
+            if self._is_switching() and waited < QUIT_WAIT_LIMIT_S:
+                self._tell_quit_waits("A switch")
+                return
+            self._drain_switch_reports()
             rumps.quit_application()
+
+        def _tell_quit_waits(self, running):
+            if self._quit_wait_told:
+                return
+            self._quit_wait_told = True
+            rumps.notification(
+                "agent-swap", "Quitting soon",
+                f"{running} is still running. The app quits when it has finished.")
+
+        def _is_switching(self) -> bool:
+            with self._event_lock:
+                return self._switching
 
         def _make_toggle_agent(self, agent):
             def cb(_sender):

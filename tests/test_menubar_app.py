@@ -10,11 +10,14 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 import types
 
 import pytest
 
 from claude_swap import codex_accounts, menubar
+from claude_swap.exceptions import SwitchError
+from claude_swap.locking import FileLock
 from claude_swap.settings import set_setting, settings_path
 from tests.test_autoswitch import EngineHarness
 from tests.test_codex_accounts import PERSONAL, WORK, _auth, _two_saved
@@ -51,6 +54,10 @@ class Gui:
         self.alerts: list[str] = []
         self.notifications: list[tuple[str, str, str]] = []
         self.workers: list = []
+        self.quits = 0
+
+    def quit(self):
+        self.quits += 1
 
     def alert(self, title=None, message="", ok=None, cancel=None):
         self.alerts.append(message)
@@ -112,6 +119,7 @@ def _fake_rumps(gui: Gui) -> types.ModuleType:
     module.Timer = FakeTimer
     module.alert = gui.alert
     module.notification = gui.notification
+    module.quit_application = gui.quit
     module.rumps = types.SimpleNamespace(NSApp=types.SimpleNamespace())
     return module
 
@@ -170,6 +178,13 @@ def _emails(switcher) -> dict[str, str]:
             for num, acc in switcher._get_sequence_data()["accounts"].items()}
 
 
+def _press(gui, text):
+    """Click a switch row and let its background switch end and be reported."""
+    gui.click(text)
+    gui.run_workers()
+    gui.app.on_sync_tick(None)
+
+
 SWITCHED = {"switched": True, "reason": "switched", "message": "", "warnings": []}
 REMOVE = "Remove"
 DISABLE = "Disable / enable"
@@ -198,13 +213,13 @@ def test_switch_row_refuses_after_the_numbers_were_swapped(app, gui, accounts, m
     switched = []
     monkeypatch.setattr(accounts, "switch_to",
                         lambda num, **_k: switched.append(num) or SWITCHED)
-    gui.click("3  c@example.com")
+    _press(gui, "3  c@example.com")
     accounts.swap_accounts("2", "3")
 
-    gui.click("2  b@example.com")
+    _press(gui, "2  b@example.com")
 
     assert switched == ["3"]
-    assert "no longer b@example.com" in gui.alerts[-1]
+    assert "no longer b@example.com" in gui.notifications[-1][2]
 
 
 def test_disable_row_refuses_after_the_numbers_were_swapped(app, gui, accounts):
@@ -447,7 +462,7 @@ def test_a_menu_switch_with_nowhere_to_go_is_not_called_a_switch(app, gui, accou
     for number in ("2", "3"):
         accounts.set_account_disabled(number, True)
 
-    gui.click(row)
+    _press(gui, row)
 
     assert accounts.current_account_number() == "1"
     assert _said(gui) == ["Claude account not switched"]
@@ -461,7 +476,7 @@ def test_a_menu_switch_from_an_unsaved_login_saves_it_and_says_so(
     monkeypatch.setattr(accounts, "_get_current_account", lambda: ("new@example.com", ""))
     monkeypatch.setattr(accounts, "add_account", lambda: saved.append("new@example.com"))
 
-    gui.click("Rotate to next")
+    _press(gui, "Rotate to next")
 
     assert saved == ["new@example.com"]
     assert _said(gui) == ["Claude account not switched"]
@@ -471,7 +486,7 @@ def test_a_menu_switch_from_an_unsaved_login_saves_it_and_says_so(
 def test_a_menu_switch_that_switched_says_so(app, gui, accounts, monkeypatch):
     monkeypatch.setattr(accounts, "switch", lambda **_k: SWITCHED)
 
-    gui.click("Rotate to next")
+    _press(gui, "Rotate to next")
 
     assert _said(gui) == ["Claude account switched"]
 
@@ -480,7 +495,7 @@ def test_a_menu_switch_shows_the_warnings_that_came_with_it(app, gui, accounts, 
     monkeypatch.setattr(accounts, "switch",
                         lambda **_k: {**SWITCHED, "warnings": ["Account-1 needs a fresh login"]})
 
-    gui.click("Rotate to next")
+    _press(gui, "Rotate to next")
 
     assert _said(gui) == ["Claude account switched"]
     assert "Account-1 needs a fresh login" in gui.notifications[-1][2]
@@ -498,7 +513,7 @@ def test_a_rotation_past_an_account_the_user_disabled_does_not_mention_it(
 
     monkeypatch.setattr(accounts, "_perform_switch", perform)
 
-    gui.click("Rotate to next")
+    _press(gui, "Rotate to next")
 
     assert went_to == ["3"]
     assert _said(gui) == ["Claude account switched"]
@@ -512,7 +527,7 @@ def test_menu_picks_weigh_the_configured_model(app, gui, accounts, monkeypatch, 
                         lambda **kwargs: seen.append(kwargs.get("models")) or SWITCHED)
     set_setting(accounts.backup_dir, "autoswitch.model", "Fable")
 
-    gui.click(row)
+    _press(gui, row)
 
     assert seen == [("Fable",)]
 
@@ -557,3 +572,186 @@ def test_the_menu_keeps_an_antigravity_reading_only_for_its_account(
     app._refresh_other_agents(True)
 
     assert app._other_agents["antigravity"]["quota"] == (quota if kept else None)
+
+
+SECONDS_ANOTHER_COMMAND_HOLDS_THE_LOCK = 2
+
+
+@pytest.mark.parametrize("row", ["Rotate to next", "2  b@example.com"])
+def test_a_switch_click_returns_while_another_command_holds_the_lock(app, gui, accounts, row):
+    held, done = threading.Event(), threading.Event()
+
+    def other_command():
+        with FileLock(accounts.lock_file):
+            held.set()
+            done.wait(SECONDS_ANOTHER_COMMAND_HOLDS_THE_LOCK)
+
+    holder = threading.Thread(target=other_command)
+    holder.start()
+    held.wait()
+    clicked_at = time.monotonic()
+    gui.click(row)
+    took = time.monotonic() - clicked_at
+    done.set()
+    holder.join()
+
+    assert took < SECONDS_ANOTHER_COMMAND_HOLDS_THE_LOCK / 2
+    gui.run_workers()
+    app.on_sync_tick(None)
+    assert accounts.current_account_number() == "2"
+    assert _said(gui) == ["Claude account switched"]
+
+
+def test_a_second_click_does_not_start_a_second_switch(app, gui, accounts, monkeypatch):
+    switched = []
+    monkeypatch.setattr(accounts, "switch", lambda **_k: switched.append("next") or SWITCHED)
+
+    gui.click("Rotate to next")
+    _press(gui, "Rotate to next")
+
+    assert switched == ["next"]
+    assert _said(gui) == ["Claude account not switched", "Claude account switched"]
+
+    _press(gui, "Rotate to next")
+    assert switched == ["next", "next"]
+
+
+@pytest.mark.parametrize("error", [SwitchError("no such login"), OSError("disk full")])
+def test_a_failed_menu_switch_is_told_and_does_not_block_the_next(
+    app, gui, accounts, monkeypatch, error,
+):
+    def fail(**_kwargs):
+        raise error
+
+    monkeypatch.setattr(accounts, "switch", fail)
+    _press(gui, "Rotate to next")
+    assert gui.notifications == [("agent-swap", "Claude account not switched", str(error))]
+
+    monkeypatch.setattr(accounts, "switch", lambda **_k: SWITCHED)
+    _press(gui, "Rotate to next")
+    assert _said(gui)[1:] == ["Claude account switched"]
+
+
+def test_the_menu_keeps_updating_after_a_failed_switch(app, gui, accounts, monkeypatch):
+    def fail(**_kwargs):
+        raise SwitchError("no such login")
+
+    monkeypatch.setattr(accounts, "switch", fail)
+    _press(gui, "Rotate to next")
+
+    accounts.remove_account("3", assume_yes=True)
+    app._on_engine_event(types.SimpleNamespace(kind="all-exhausted", human=lambda: "all full"))
+    gui.run_workers()
+    app.on_sync_tick(None)
+
+    assert gui.alerts == []  # a window would stop the tick until it is closed
+    assert not any("c@example.com" in item.title for item in gui.rows())
+    assert _said(gui) == ["Claude account not switched", "All accounts exhausted"]
+
+
+def test_a_switch_checks_its_row_when_it_runs_not_when_clicked(app, gui, accounts, monkeypatch):
+    switched = []
+    monkeypatch.setattr(accounts, "switch_to",
+                        lambda num, **_k: switched.append(num) or SWITCHED)
+
+    gui.click("2  b@example.com")
+    accounts.swap_accounts("2", "3")
+    gui.run_workers()
+    app.on_sync_tick(None)
+
+    assert switched == []
+    assert "no longer b@example.com" in gui.notifications[-1][2]
+
+
+@pytest.mark.parametrize("row, menu", [
+    ("b@example.com", REMOVE),
+    ("b@example.com", DISABLE),
+    ("Claude — from current login", None),
+    ("Refresh current credentials", None),
+])
+def test_the_accounts_are_not_changed_while_a_switch_runs(
+    app, gui, accounts, monkeypatch, row, menu,
+):
+    added = []
+    monkeypatch.setattr(accounts, "add_account", lambda **_k: added.append("login"))
+    monkeypatch.setattr(accounts, "switch", lambda **_k: SWITCHED)
+    before = accounts._get_sequence_data()["accounts"]
+    gui.click("Rotate to next")
+
+    gui.click(row, under=menu)
+
+    assert accounts._get_sequence_data()["accounts"] == before
+    assert (added, gui.alerts, _said(gui)) == ([], [], ["Accounts not changed"])
+
+
+def test_control_the_accounts_can_be_changed_once_the_switch_ended(
+    app, gui, accounts, monkeypatch,
+):
+    monkeypatch.setattr(accounts, "switch", lambda **_k: SWITCHED)
+    _press(gui, "Rotate to next")
+
+    gui.click("b@example.com", under=REMOVE)
+
+    assert _emails(accounts) == {"1": "a@example.com", "3": "c@example.com"}
+
+
+QUIT = "Quit agent-swap"
+
+
+def test_auto_switch_does_not_start_while_quit_waits(engines, app, gui, accounts, monkeypatch):
+    monkeypatch.setattr(accounts, "switch", lambda **_k: SWITCHED)
+    gui.click("Rotate to next")
+    gui.click(QUIT)
+
+    gui.click("Enabled", under=AUTO_SWITCH)
+
+    assert engines == []
+
+
+def test_quit_waits_for_a_running_switch(app, gui, accounts, monkeypatch):
+    monkeypatch.setattr(accounts, "switch", lambda **_k: SWITCHED)
+    gui.click("Rotate to next")
+
+    gui.click(QUIT)
+    assert _said(gui) == ["Quitting soon"]
+    app.on_sync_tick(None)
+    assert gui.quits == 0
+
+    gui.run_workers()
+    app.on_sync_tick(None)
+    assert gui.quits == 1
+    assert _said(gui) == ["Quitting soon", "Claude account switched"]
+
+
+def test_quit_is_immediate_when_no_switch_runs(app, gui):
+    gui.click(QUIT)
+
+    assert gui.quits == 1
+    assert _said(gui) == []
+
+
+def test_quit_does_not_wait_for_a_stuck_switch_for_ever(app, gui, accounts, monkeypatch):
+    monkeypatch.setattr(accounts, "switch", lambda **_k: SWITCHED)
+    monkeypatch.setattr(menubar, "QUIT_WAIT_LIMIT_S", 0.0)
+    gui.click("Rotate to next")
+
+    gui.click(QUIT)
+
+    assert gui.quits == 1
+
+
+def test_a_switch_report_that_cannot_be_shown_loses_nothing_else(app, gui, accounts, monkeypatch):
+    shown = []
+
+    def notify(_title, subtitle, _message):
+        if subtitle == "Claude account switched":
+            raise RuntimeError("notifications are unavailable")
+        shown.append(subtitle)
+
+    monkeypatch.setattr(sys.modules["rumps"], "notification", notify)
+    monkeypatch.setattr(accounts, "switch", lambda **_k: SWITCHED)
+    app._on_engine_event(types.SimpleNamespace(kind="all-exhausted", human=lambda: "all full"))
+
+    _press(gui, "Rotate to next")
+
+    assert shown == ["All accounts exhausted"]
