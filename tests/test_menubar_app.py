@@ -474,3 +474,32 @@ def test_a_menu_switch_that_switched_says_so(app, gui, accounts, monkeypatch):
     gui.click("Rotate to next")
 
     assert _said(gui) == ["Claude account switched"]
+
+
+def test_a_menu_switch_shows_the_warnings_that_came_with_it(app, gui, accounts, monkeypatch):
+    monkeypatch.setattr(accounts, "switch",
+                        lambda **_k: {**SWITCHED, "warnings": ["Account-1 needs a fresh login"]})
+
+    gui.click("Rotate to next")
+
+    assert _said(gui) == ["Claude account switched"]
+    assert "Account-1 needs a fresh login" in gui.notifications[-1][2]
+
+
+def test_a_rotation_past_an_account_the_user_disabled_does_not_mention_it(
+    app, gui, accounts, monkeypatch,
+):
+    accounts.set_account_disabled("2", True)
+    went_to = []
+
+    def perform(number, *_a, **_k):
+        went_to.append(str(number))
+        return {"from": None, "to": {"number": 3, "email": "c@example.com"}, "warnings": []}
+
+    monkeypatch.setattr(accounts, "_perform_switch", perform)
+
+    gui.click("Rotate to next")
+
+    assert went_to == ["3"]
+    assert _said(gui) == ["Claude account switched"]
+    assert "Account-2" not in gui.notifications[-1][2]

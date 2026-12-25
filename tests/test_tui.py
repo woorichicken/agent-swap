@@ -122,6 +122,7 @@ class FakeSwitcher:
         self.calls: list[tuple] = []
         self.fetch_sets: list[set[str] | None] = []
         self.plan_refreshes = 0
+        self.switch_warnings: list[str] = []
 
     # -- surface the TUI consumes ------------------------------------------
 
@@ -175,6 +176,7 @@ class FakeSwitcher:
                 "email": f"user{identifier}@example.com",
             },
             "reason": "requested",
+            "warnings": list(self.switch_warnings),
         }
 
     def switch(self, strategy: str | None = None, json_output: bool = False) -> dict:
@@ -2046,3 +2048,39 @@ class TestWeeklyTick:
         assert with_weekly["Fable"] == with_weekly["7d"]
         without = ticks(threshold=85.0)
         assert without["5h"] == without["7d"] == without["Fable"] == with_weekly["5h"]
+
+
+RELOGIN = "Account-1 needs a fresh login: log in and run cswap add"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("warnings, shown", [
+    ([], []),
+    ([RELOGIN], [RELOGIN]),
+    (["Skipped Account-3 (disabled)", RELOGIN], [RELOGIN]),
+])
+async def test_a_switch_shows_the_warnings_that_came_with_it(
+    tmp_path, monkeypatch, warnings, shown,
+):
+    fake = FakeSwitcher([make_account(1, active=True), make_account(2)], tmp_path)
+    fake.switch_warnings = warnings
+    app = make_app(fake)
+    said = []
+    async with app.run_test(size=(100, 40)) as pilot:
+        await settle(pilot)
+        monkeypatch.setattr(app, "notify", lambda message, **_k: said.append(message))
+        app.do_switch(make_account(2))
+        await settle(pilot)
+
+    assert said == ["Switched to user2@example.com", *shown]
+
+
+def test_the_auto_log_shows_the_warnings_that_came_with_a_switch():
+    from claude_swap.tui.autoview import event_text
+
+    refs = {"from_ref": {"number": 1, "email": "a@x.com"},
+            "to_ref": {"number": 2, "email": "b@x.com"}}
+    event = SwitchEvent(trigger="proactive", warnings=[RELOGIN], **refs)
+
+    assert RELOGIN in event_text(event).plain
+    assert SwitchEvent(trigger="proactive", **refs).human().endswith("(proactive)")

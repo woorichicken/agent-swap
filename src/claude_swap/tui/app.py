@@ -20,7 +20,11 @@ from textual.worker import WorkerState
 from claude_swap import printer
 from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.models import AccountSnapshot, AccountsSnapshot
-from claude_swap.snapshot_source import account_identity, require_shown_account
+from claude_swap.snapshot_source import (
+    account_identity,
+    require_shown_account,
+    warnings_to_show,
+)
 from claude_swap.settings import load_settings, load_ui_settings, set_setting
 from claude_swap.switcher import ClaudeAccountSwitcher
 from claude_swap.tui.autoview import AutoScreen
@@ -28,6 +32,8 @@ from claude_swap.tui.dashboard import DashboardScreen, WatchScreen
 from claude_swap.tui.data import ActionResult, SnapshotSource, format_duration, run_action
 from claude_swap.tui.modals import AddTokenModal, ConfirmModal, OutputModal, TokenForm
 from claude_swap.tui.theme import CSWAP_DARK, CSWAP_LIGHT
+
+SWITCH_WARNING_SECONDS = 15
 
 
 class CswapApp(App):
@@ -281,6 +287,8 @@ class CswapApp(App):
             else:
                 reason = str(payload.get("reason") or "no switch performed")
                 self.notify(reason, title="No switch", severity="warning")
+            for warning in warnings_to_show(payload.get("warnings") or []):
+                self.notify(warning, title="Switch", severity="warning", timeout=SWITCH_WARNING_SECONDS)
             return
         if show_output and result.output.strip():
             self.push_screen(OutputModal(label, result.output))

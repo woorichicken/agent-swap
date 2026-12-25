@@ -105,6 +105,12 @@ class SnapshotSource:
         return acc
 
 
+def warnings_to_show(warnings: list[str]) -> list[str]:
+    """A switch's warnings without the accounts it passed over, which only
+    explain the choice (``--json`` keeps them all)."""
+    return [text for text in warnings if not text.startswith("Skipped Account-")]
+
+
 def account_identity(acc: AccountSnapshot) -> tuple[str, str, str]:
     """The identity discriminator for a slot across snapshots.
 

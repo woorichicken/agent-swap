@@ -770,7 +770,11 @@ def run(switcher) -> int:
     from claude_swap.autoswitch import AutoSwitchEngine
     from claude_swap.settings import load_settings, set_setting, settings_readable
     from claude_swap.settings import settings_path as core_settings_path_for
-    from claude_swap.snapshot_source import SnapshotSource, require_shown_account
+    from claude_swap.snapshot_source import (
+        SnapshotSource,
+        require_shown_account,
+        warnings_to_show,
+    )
 
     settings_path = switcher.backup_dir / "menubar_settings.json"
     core_settings_path = core_settings_path_for(switcher.backup_dir)
@@ -1100,7 +1104,9 @@ def run(switcher) -> int:
                     aliases = {num: alias for num, alias, _ in self.switcher.list_aliases()}
                     rumps.notification(
                         "agent-swap", "Auto-switched account",
-                        switch_notification(ev.trigger, ev.to_ref, aliases))
+                        " ".join([
+                            switch_notification(ev.trigger, ev.to_ref, aliases),
+                            *warnings_to_show(ev.warnings)]))
                     self.refresh_async()  # reflect the switch promptly
                 elif ev.kind == "account-quarantined":
                     rumps.notification("agent-swap", "Account quarantined", ev.human())
@@ -1454,11 +1460,14 @@ def run(switcher) -> int:
 
             return guarded
 
-        def _notify_switched(self):
+        def _notify_switched(self, warnings):
             rumps.notification(
                 "agent-swap",
                 "Claude account switched",
-                "Switch takes effect within ~30s — restart Claude Code to apply immediately.",
+                " ".join([
+                    *warnings,
+                    "Switch takes effect within ~30s — restart Claude Code to apply immediately.",
+                ]),
             )
 
         def _report_switch(self, result):
@@ -1472,7 +1481,7 @@ def run(switcher) -> int:
                     "Choose the switch again.",
                 )
             elif result["switched"]:
-                self._notify_switched()
+                self._notify_switched(warnings_to_show(result["warnings"]))
             else:
                 rumps.notification(
                     "agent-swap", "Claude account not switched", result["message"])
