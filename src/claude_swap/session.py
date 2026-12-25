@@ -1135,7 +1135,16 @@ class SessionManager:
         )
         source_root = Path.home() / ".claude"
         manifest_path = session_dir / SHARE_MANIFEST
+        use_symlinks = self.switcher.platform != Platform.WINDOWS
         managed = self._read_manifest(manifest_path)
+        if use_symlinks and self._manifest_mode(manifest_path) != "copy":
+            # Everything we created here is a link; anything else under a
+            # listed name is the user's replacement.
+            managed = [
+                name for name in managed
+                if (session_dir / name).is_symlink()
+                or not (session_dir / name).exists()
+            ]
 
         # A flag turned off since last launch: remove the links we created
         # for it (never plain files/dirs the user accumulated themselves).
@@ -1152,7 +1161,6 @@ class SessionManager:
             manifest_path.unlink(missing_ok=True)
             return
 
-        use_symlinks = self.switcher.platform != Platform.WINDOWS
         new_managed: list[str] = []
 
         for name in active_items:
@@ -1571,6 +1579,11 @@ class SessionManager:
             return [i for i in items if i in SHARED_ITEMS + HISTORY_ITEMS]
         except (OSError, json.JSONDecodeError, AttributeError):
             return []
+
+    @staticmethod
+    def _manifest_mode(manifest_path: Path) -> str | None:
+        data = SessionManager._load_json_object(manifest_path) or {}
+        return data.get("mode")
 
     def _write_manifest(self, manifest_path: Path, items: list[str]) -> None:
         mode = "symlink" if self.switcher.platform != Platform.WINDOWS else "copy"
