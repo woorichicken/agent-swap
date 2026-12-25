@@ -179,8 +179,14 @@ class FakeSwitcher:
             "warnings": list(self.switch_warnings),
         }
 
-    def switch(self, strategy: str | None = None, json_output: bool = False) -> dict:
+    def switch(
+        self,
+        strategy: str | None = None,
+        json_output: bool = False,
+        models: tuple[str, ...] = (),
+    ) -> dict:
         self.calls.append(("switch", strategy))
+        self.switch_models = models
         return {"switched": False, "from": None, "to": None, "reason": "no-better-target"}
 
     def remove_account(self, identifier: str, assume_yes: bool = False) -> None:
@@ -2135,3 +2141,19 @@ class TestNextBestListsWhatTheEngineMayPick:
 
         assert shown.index("user3@example.com") < shown.index("user2@example.com")
         assert "usage unknown" in shown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settings, models", [
+    ({"model": "Fable"}, ("Fable",)), ({}, ()),
+])
+async def test_best_pick_weighs_the_configured_model(tmp_path, settings, models):
+    (tmp_path / "settings.json").write_text(json.dumps({"autoswitch": settings}))
+    fake = FakeSwitcher([make_account(1, active=True), make_account(2)], tmp_path)
+    app = make_app(fake)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await settle(pilot)
+        app.action_switch_best()
+        await settle(pilot)
+
+    assert fake.switch_models == models

@@ -503,3 +503,15 @@ def test_a_rotation_past_an_account_the_user_disabled_does_not_mention_it(
     assert went_to == ["3"]
     assert _said(gui) == ["Claude account switched"]
     assert "Account-2" not in gui.notifications[-1][2]
+
+
+@pytest.mark.parametrize("row", ["Switch to best", "Next available"])
+def test_menu_picks_weigh_the_configured_model(app, gui, accounts, monkeypatch, row):
+    seen = []
+    monkeypatch.setattr(accounts, "switch",
+                        lambda **kwargs: seen.append(kwargs.get("models")) or SWITCHED)
+    set_setting(accounts.backup_dir, "autoswitch.model", "Fable")
+
+    gui.click(row)
+
+    assert seen == [("Fable",)]

@@ -768,7 +768,12 @@ def run(switcher) -> int:
     )
 
     from claude_swap.autoswitch import AutoSwitchEngine
-    from claude_swap.settings import load_settings, set_setting, settings_readable
+    from claude_swap.settings import (
+        load_settings,
+        parse_model_names,
+        set_setting,
+        settings_readable,
+    )
     from claude_swap.settings import settings_path as core_settings_path_for
     from claude_swap.snapshot_source import (
         SnapshotSource,
@@ -1495,9 +1500,12 @@ def run(switcher) -> int:
             return lambda _sender: switch()
 
         def _switch(self, strategy):
-            return lambda _sender: self._guard(
-                lambda: self._report_switch(
-                    self.switcher.switch(strategy=strategy, json_output=True)))
+            def switch():
+                models = parse_model_names(load_settings(self.switcher.backup_dir).model)
+                self._report_switch(self.switcher.switch(
+                    strategy=strategy, json_output=True, models=models))
+
+            return lambda _sender: self._guard(switch)
 
         def _make_remove(self, num, email, org_uuid, label):
             remove = self._for_shown_account(
