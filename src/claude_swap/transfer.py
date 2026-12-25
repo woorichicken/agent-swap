@@ -201,6 +201,54 @@ def export_accounts(
         TransferError: malformed/missing data, unknown account.
         CredentialReadError: failed to read credentials.
     """
+    switcher._setup_directories()
+    switcher._get_sequence_data_migrated()  # takes the same lock when needed
+    with FileLock(switcher.lock_file):
+        sequence_data, accounts_payload = _collect_accounts(switcher, account, full)
+
+    if not accounts_payload:
+        raise TransferError(
+            "no exportable accounts — all managed slots are missing stored "
+            "credentials/config. Re-add with: cswap add --slot <number>"
+        )
+
+    # Only carry activeAccountNumber if that slot is actually present in the
+    # payload — otherwise import would reference an account that isn't there
+    # (e.g., the recorded active slot was skipped due to missing backup).
+    recorded_active = sequence_data.get("activeAccountNumber")
+    exported_nums = {a["number"] for a in accounts_payload}
+    active_in_payload = (
+        recorded_active if recorded_active in exported_nums else None
+    )
+
+    envelope = {
+        "version": FORMAT_VERSION,
+        "exportedAt": get_timestamp(),
+        "exportedFrom": _PLATFORM_TAG.get(switcher.platform, "unknown"),
+        "swapVersion": __version__,
+        "encrypted": False,
+        "activeAccountNumber": active_in_payload,
+        "accounts": accounts_payload,
+    }
+
+    serialized = json.dumps(envelope, indent=2)
+
+    if destination == "-":
+        sys.stdout.write(serialized)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        return
+
+    out_path = Path(destination).expanduser()
+    _atomic_write_file(out_path, serialized + "\n")
+    _eprint(f"Exported {len(accounts_payload)} account(s) to {out_path}")
+
+
+def _collect_accounts(
+    switcher: ClaudeAccountSwitcher, account: str | None, full: bool
+) -> tuple[dict, list[dict[str, Any]]]:
+    """The account list and its export entries; the caller holds
+    ``switcher.lock_file``, so no switch lands between a name and its login."""
     sequence_data = switcher._get_sequence_data_migrated()
     if not sequence_data or not sequence_data.get("accounts"):
         raise TransferError("no accounts to export — run cswap add first")
@@ -278,6 +326,11 @@ def export_accounts(
             continue
 
         config_obj = _parse_payload(config_text, f"config for {email}")
+        if is_active and switcher._get_current_account() != current_identity:
+            raise TransferError(
+                "the login in Claude Code changed while exporting — nothing was "
+                "written, run the export again"
+            )
         if not full:
             config_obj = _slim_config(config_obj, f"config for {email}")
         if _names_another_account(config_obj, email, org_uuid):
@@ -313,42 +366,7 @@ def export_accounts(
             entry["alias"] = record["alias"]
         accounts_payload.append(entry)
 
-    if not accounts_payload:
-        raise TransferError(
-            "no exportable accounts — all managed slots are missing stored "
-            "credentials/config. Re-add with: cswap add --slot <number>"
-        )
-
-    # Only carry activeAccountNumber if that slot is actually present in the
-    # payload — otherwise import would reference an account that isn't there
-    # (e.g., the recorded active slot was skipped due to missing backup).
-    recorded_active = sequence_data.get("activeAccountNumber")
-    exported_nums = {a["number"] for a in accounts_payload}
-    active_in_payload = (
-        recorded_active if recorded_active in exported_nums else None
-    )
-
-    envelope = {
-        "version": FORMAT_VERSION,
-        "exportedAt": get_timestamp(),
-        "exportedFrom": _PLATFORM_TAG.get(switcher.platform, "unknown"),
-        "swapVersion": __version__,
-        "encrypted": False,
-        "activeAccountNumber": active_in_payload,
-        "accounts": accounts_payload,
-    }
-
-    serialized = json.dumps(envelope, indent=2)
-
-    if destination == "-":
-        sys.stdout.write(serialized)
-        sys.stdout.write("\n")
-        sys.stdout.flush()
-        return
-
-    out_path = Path(destination).expanduser()
-    _atomic_write_file(out_path, serialized + "\n")
-    _eprint(f"Exported {len(accounts_payload)} account(s) to {out_path}")
+    return sequence_data, accounts_payload
 
 
 def import_accounts(
