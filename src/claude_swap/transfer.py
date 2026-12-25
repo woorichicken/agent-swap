@@ -220,7 +220,13 @@ def export_accounts(
                 raise ConfigError("Claude config file not found")
             config_text = config_path.read_text(encoding="utf-8")
         else:
-            creds_text = switcher._read_account_credentials(num, email)
+            creds_text, unreadable = switcher._read_account_credentials_ex(num, email)
+            if unreadable:
+                raise CredentialReadError(
+                    f"the stored login of Account-{num} ({email}) could not be read "
+                    "(a locked Keychain or a file permission) — nothing was "
+                    "exported, so an earlier export file is unchanged"
+                )
             config_text = switcher._read_account_config(num, email)
             if not creds_text or not config_text:
                 if explicit_account:
