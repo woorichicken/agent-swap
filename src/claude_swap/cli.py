@@ -452,7 +452,7 @@ def _unclaimed_command(argv: list[str]) -> None:
 
 UNCLAIMED_REASON_WORDS = {
     "displaced-live-login": "a login that a switch replaced before it was saved",
-    "foreign": "a login that is not one of your accounts, replaced by a switch",
+    "foreign": "a saved account's login found in another slot, replaced by a switch",
     "alien": "a login that is not one of your accounts, replaced by a switch",
     "known-foreign": "a saved account's login found in another slot, replaced by a switch",
 }
