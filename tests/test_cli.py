@@ -554,6 +554,30 @@ class TestCLI:
         assert seen["menubar_ran"] is False
         assert "installed" in capsys.readouterr().out
 
+    @pytest.mark.parametrize("key", ["CODEX_HOME", "CLAUDE_CONFIG_DIR"])
+    def test_install_service_warns_that_it_does_not_see_a_custom_folder(
+        self, monkeypatch, capsys, tmp_path, key
+    ):
+        self._service_harness(monkeypatch, ["cswap", "menubar", "--install-service"])
+        for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv(key, str(tmp_path))
+
+        with pytest.raises(SystemExit):
+            cli.main()
+
+        assert f"This shell sets {key}," in capsys.readouterr().err
+
+    def test_install_service_is_quiet_about_default_folders(self, monkeypatch, capsys):
+        self._service_harness(monkeypatch, ["cswap", "menubar", "--install-service"])
+        for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+            monkeypatch.delenv(name, raising=False)
+
+        with pytest.raises(SystemExit):
+            cli.main()
+
+        assert "This shell sets" not in capsys.readouterr().err
+
     def test_install_service_refuses_without_rumps(self, monkeypatch, capsys):
         seen = self._service_harness(monkeypatch, ["cswap", "menubar", "--install-service"])
         monkeypatch.setitem(sys.modules, "rumps", None)

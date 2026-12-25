@@ -1183,6 +1183,14 @@ def _menubar_service(args) -> int:
                 "upgrade to point launchd at the new build."
             )
         )
+        unseen = [key for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR") if os.environ.get(key)]
+        if unseen:
+            warning(
+                f"This shell sets {' and '.join(unseen)}, but the service does not "
+                "get it: the menu bar shows and switches the logins in the default "
+                "folder.",
+                file=sys.stderr,
+            )
         if unsupported:
             # The hint printed above is about upgrades. A reinstall does not
             # restart the service that is already running, so say that here.
