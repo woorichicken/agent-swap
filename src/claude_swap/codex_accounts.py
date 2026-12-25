@@ -538,6 +538,7 @@ def auto_switch(threshold: float, usage_by_number: dict[int, dict] | None = None
 
 
 SESSIONS_DIRNAME = "sessions"
+SESSION_DAY_FOLDERS = "[0-9]*/[0-9]*/[0-9]*"
 SESSION_META_MAX_BYTES = 2_000_000
 EXEC_ORIGINATOR = "codex_exec"
 
@@ -569,24 +570,17 @@ def _session_meta(path: Path) -> dict | None:
     return payload if isinstance(payload, dict) and payload.get("id") else None
 
 
-def recent_sessions(since: float, now: float | None = None) -> list[RecentSession]:
+def recent_sessions(since: float) -> list[RecentSession]:
     """Codex conversations written to since ``since``, newest first.
 
     A running Codex keeps the login it started with, so after a switch these
     are the conversations to reopen with ``codex resume`` on the new login.
+    A conversation stays in the folder of the day it started, so every day
+    folder is listed once; only files written since ``since`` are opened.
     """
-    from datetime import date, timedelta
-
-    now = time.time() if now is None else now
     root = paths.get_codex_home() / SESSIONS_DIRNAME
-    day = date.fromtimestamp(since)
-    last_day = date.fromtimestamp(now)
     found = []
-    while day <= last_day:
-        folder = root / f"{day:%Y}" / f"{day:%m}" / f"{day:%d}"
-        day += timedelta(days=1)
-        if not folder.is_dir():
-            continue
+    for folder in root.glob(SESSION_DAY_FOLDERS):
         for path in folder.glob("rollout-*.jsonl"):
             try:
                 modified_at = path.stat().st_mtime

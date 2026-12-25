@@ -564,7 +564,7 @@ def test_recent_sessions_lists_newest_first_with_resume_commands(codex_home):
     _rollout(codex_home, "2026-12-15", "exec-1", "/work/batch", "codex_exec", now - 120)
     _rollout(codex_home, "2026-12-15", "old-1", "/work/old", "codex-tui", now - 7200)
 
-    sessions = codex_accounts.recent_sessions(now - 3600, now=now)
+    sessions = codex_accounts.recent_sessions(now - 3600)
 
     assert [s.session_id for s in sessions] == ["tui-1", "exec-1"]
     assert sessions[0].resume_command == "cd '/work/my app' && codex resume tui-1"
@@ -579,7 +579,7 @@ def test_recent_sessions_crosses_midnight_and_skips_files_without_meta(codex_hom
     broken = _rollout(codex_home, "2026-12-16", "broken", "/w", "codex-tui", now - 60)
     broken.write_text("not json\n")
 
-    sessions = codex_accounts.recent_sessions(now - 3600, now=now)
+    sessions = codex_accounts.recent_sessions(now - 3600)
 
     assert [s.session_id for s in sessions] == ["late"]
 
@@ -943,3 +943,36 @@ def test_one_person_without_email_still_gets_new_tokens_saved(codex_home):
 
     slots = codex_accounts.list_slots()
     assert [s.path.read_bytes() for s in slots] == [_auth_without_email("user-a", "a2")]
+
+
+def test_recent_sessions_finds_a_conversation_started_days_ago(codex_home):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 16, 15, 0).timestamp()
+    _rollout(codex_home, "2026-12-12", "long", "/w", "codex-tui", now - 60)
+    _rollout(codex_home, "2026-12-12", "done", "/w", "codex-tui", now - 4 * 86400)
+
+    assert [s.session_id for s in codex_accounts.recent_sessions(now - 3600)] == ["long"]
+
+
+def test_recent_sessions_lists_each_day_once_and_opens_only_recent_files(
+    codex_home, monkeypatch,
+):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 31, 15, 0).timestamp()
+    for day in range(1, 31):
+        _rollout(codex_home, f"2026-12-{day:02}", f"old-{day}", "/w", "codex-tui", now - 86400)
+    _rollout(codex_home, "2026-12-01", "long", "/w", "codex-tui", now - 60)
+    listed, opened = [], []
+    real_glob, real_meta = Path.glob, codex_accounts._session_meta
+    monkeypatch.setattr(Path, "glob",
+                        lambda self, pattern: listed.append(self) or real_glob(self, pattern))
+    monkeypatch.setattr(codex_accounts, "_session_meta",
+                        lambda path: opened.append(path) or real_meta(path))
+
+    sessions = codex_accounts.recent_sessions(now - 3600)
+
+    assert [s.session_id for s in sessions] == ["long"]
+    assert len(listed) == len(set(listed)) == 1 + 30
+    assert len(opened) == 1
