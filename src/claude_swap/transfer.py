@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from claude_swap import __version__
-from claude_swap.credentials import looks_like_api_key
+from claude_swap.credentials import holds_no_login, looks_like_api_key
 from claude_swap.exceptions import (
     ConfigError,
     CredentialReadError,
@@ -95,6 +95,13 @@ def _validate_imported_account(switcher: ClaudeAccountSwitcher, account: dict) -
             raise TransferError(f"invalid alias for {email}: {e}") from e
 
     return email, str(raw_number)
+
+
+def _leave_out(num: str, email: str, problem: str, asked_for: bool) -> None:
+    """Refuse an account asked for by name; a full export only skips it."""
+    if asked_for:
+        raise TransferError(f"Account-{num} ({email}): {problem}")
+    _eprint(f"Skipping Account-{num} ({email}): {problem}")
 
 
 def _atomic_write_file(path: Path, content: str) -> None:
@@ -244,6 +251,13 @@ def export_accounts(
                 )
                 continue
 
+        if holds_no_login(creds_text):
+            _leave_out(
+                num, email, "its login is empty — log in to it again, then run: "
+                "cswap add", explicit_account,
+            )
+            continue
+
         config_obj = _parse_payload(config_text, f"config for {email}")
         if not full:
             config_obj = _slim_config(config_obj, f"config for {email}")
@@ -373,6 +387,7 @@ def import_accounts(
         if acc.get("alias")
     }
     normalized: list[dict[str, Any]] = []
+    left_out: list[str] = []
     seen_keys: set[tuple[str, str]] = set()
     seen_aliases: set[str] = set()
     for raw in accounts:
@@ -398,6 +413,12 @@ def import_accounts(
                     f"credentials for {email} must be a JSON object"
                 )
             creds_text = json.dumps(creds_obj)
+            if holds_no_login(creds_text):
+                left_out.append(
+                    f"{email}: the file holds no login for it — export it again "
+                    "after logging in"
+                )
+                continue
         key = (email, org_uuid)
         if key in seen_keys:
             raise TransferError(
@@ -436,13 +457,18 @@ def import_accounts(
             }
         )
 
+    if not normalized:
+        raise TransferError("nothing to import — " + "; ".join(left_out))
+    for reason in left_out:
+        _eprint(f"Skipped {reason}")
+
     # Pass 2: writes. Validation is complete; remaining failures (disk I/O,
     # keyring) are environmental and don't reflect on the file's integrity.
     switcher._setup_directories()
     switcher._init_sequence_file()
 
     imported = 0
-    skipped = 0
+    skipped = len(left_out)
     overwritten = 0
     replaced = 0
     written_slots: set[str] = set()
