@@ -744,6 +744,8 @@ class AutoSwitchEngine:
         # ``_idle_hold_slow`` is per-tick like ``_blocked_wait_long``.
         self._idle_hold_since: float | None = None
         self._idle_hold_slow = False
+        # Which credential the last ``_freshen_target`` verdict was about.
+        self._judged_fingerprint: str | None = None
         # One-shot typo guard for ``autoswitch.model``: resolved (and possibly
         # warned) on the first tick where every relevant account has readable
         # usage — adaptive polling legitimately leaves gaps before that.
@@ -774,9 +776,14 @@ class AutoSwitchEngine:
 
     # -- quarantine -----------------------------------------------------------
 
-    def _quarantine(self, number: str, email: str, reason: str) -> None:
-        creds = self.switcher.read_account_credentials(number, email)
-        fingerprint = _refresh_fingerprint(creds) if creds else None
+    def _quarantine(
+        self, number: str, email: str, reason: str, fingerprint: str | None = None
+    ) -> None:
+        """``fingerprint`` names the credential that was refused; a login saved
+        since then has another one, which releases the slot on the next tick."""
+        if fingerprint is None:
+            creds = self.switcher.read_account_credentials(number, email)
+            fingerprint = _refresh_fingerprint(creds) if creds else None
 
         def add(state: dict) -> None:
             state.setdefault("quarantine", {})[number] = {
@@ -860,6 +867,7 @@ class AutoSwitchEngine:
         touches the slot's *backup* store; the active credential belongs to
         Claude Code.
         """
+        self._judged_fingerprint = None
         if self.switcher.account_kind_for(number) == "api_key":
             return "ok"  # API keys don't expire/refresh
         if self._held_by_live_session(number, email):
@@ -867,6 +875,7 @@ class AutoSwitchEngine:
         creds = self.switcher.read_account_credentials(number, email)
         if not creds:
             return "transient"
+        self._judged_fingerprint = _refresh_fingerprint(creds)
         data = oauth.extract_oauth_data(creds)
         if not data:
             return "invalid_grant"
@@ -886,7 +895,9 @@ class AutoSwitchEngine:
         # via fingerprint CAS — so a freshen racing the collector (or a
         # sibling surface) can no longer double-consume one grant.
         outcome = self.switcher.consume_backup_grant(number, email, creds)
+        self._judged_fingerprint = outcome.consumed_fp or self._judged_fingerprint
         if outcome.error is None and outcome.credentials:
+            self._judged_fingerprint = _refresh_fingerprint(outcome.credentials)
             # The gate already persisted the successor (or adopted a racing
             # writer's newer lineage) under its own lock.
             if self._note_token_identity(number, outcome.token_account):
@@ -1650,10 +1661,12 @@ class AutoSwitchEngine:
                 # account — switching onto it would silently run the wrong
                 # account. Quarantine (auto-released once a re-add replaces
                 # the credential).
-                self._quarantine(num, email, "identity-conflict")
+                self._quarantine(
+                    num, email, "identity-conflict", self._judged_fingerprint)
                 continue
             if status == "invalid_grant":
-                self._quarantine(num, email, "invalid_grant")
+                self._quarantine(
+                    num, email, "invalid_grant", self._judged_fingerprint)
                 continue
             if status == "transient":
                 transient_failure = True

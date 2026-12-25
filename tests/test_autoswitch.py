@@ -7721,3 +7721,44 @@ class TestAnUnreadableCredentialKeepsItsQuarantine:
         state = harness.engine._release_recovered_quarantines(harness.engine._read_state())
 
         assert set(state["quarantine"]) == {"2", "3"}
+
+
+class TestALoginSavedWhileTheOldOneIsRefused:
+    """The refusal is about the token that was sent, not the login saved since."""
+
+    USAGE = {"1": _usage(95), "2": _usage(10)}
+
+    def _fleet(self, temp_home) -> EngineHarness:
+        h = EngineHarness(temp_home)
+        h.seed(1, "a@example.com")
+        h.seed(2, "b@example.com", expires_at=1)
+        h.make_live("a@example.com", 1)
+        return h
+
+    def test_the_new_login_is_used_on_the_next_tick(self, temp_home):
+        h = self._fleet(temp_home)
+        new_login = json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-2-new", "refreshToken": "rt-2-new",
+            "expiresAt": int(h.clock() * 1000) + 3_600_000,
+        }})
+
+        def refused_while_the_user_logs_in(_credentials):
+            h.switcher._write_account_credentials("2", "b@example.com", new_login)
+            return oauth.RefreshOutcome(None, "invalid_grant")
+
+        with patch("claude_swap.autoswitch.oauth.try_refresh_oauth_credentials",
+                   side_effect=refused_while_the_user_logs_in):
+            h.tick_with_usage(self.USAGE)
+
+        assert h.tick_with_usage(self.USAGE) is TickOutcome.SWITCHED
+        assert h.active_number() == 2
+
+    def test_a_refused_login_nobody_replaced_stays_out(self, temp_home):
+        h = self._fleet(temp_home)
+        with patch("claude_swap.autoswitch.oauth.try_refresh_oauth_credentials",
+                   return_value=oauth.RefreshOutcome(None, "invalid_grant")) as refresh:
+            h.tick_with_usage(self.USAGE)
+            assert h.tick_with_usage(self.USAGE) is TickOutcome.BLOCKED
+
+        refresh.assert_called_once()
+        assert "2" in h.state()["quarantine"]
