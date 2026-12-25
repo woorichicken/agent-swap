@@ -34,6 +34,9 @@ from claude_swap import pace, paths
 from claude_swap.exceptions import ClaudeSwitchError, CredentialReadError
 from claude_swap.printer import warning
 from claude_swap.switcher import SENTINEL_NOTES
+from claude_swap.update_check import FORK_INSTALL_URL
+
+MENUBAR_PACKAGE = f"agent-swap[menubar] @ {FORK_INSTALL_URL}"
 
 ICON = "⇄"
 REFRESH_CHOICES: tuple[int, ...] = (30, 60, 300)
@@ -697,13 +700,13 @@ def framework_build_warning(
 
     if install_method == "uv":
         remedy = (
-            "  uv tool install --managed-python --force 'agent-swap[menubar] @ git+https://github.com/woorichicken/agent-swap'"
+            f"  uv tool install --managed-python --force '{MENUBAR_PACKAGE}'"
         )
     elif install_method == "pipx":
         remedy = (
             "  Reinstall against a non-framework interpreter, e.g. one from "
             "`uv python install 3.13`:\n"
-            "  pipx install --force --python <that python> 'claude-swap[menubar]'"
+            f"  pipx install --force --python <that python> '{MENUBAR_PACKAGE}'"
         )
     else:
         remedy = (
@@ -730,7 +733,7 @@ def load_gui():
         # error type the CLI already renders cleanly instead of a traceback.
         raise ClaudeSwitchError(
             "Menu bar mode requires 'rumps'. "
-            "Install with: pip install 'claude-swap[menubar]'"
+            f"Install with: uv tool install '{MENUBAR_PACKAGE}'"
         ) from e
     return rumps, AppKit
 

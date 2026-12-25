@@ -564,7 +564,7 @@ class TestCLI:
         assert exc.value.code == 1
         assert "called" not in seen
         captured = capsys.readouterr()
-        assert "claude-swap[menubar]" in captured.err
+        assert "'agent-swap[menubar] @ git+https://" in captured.err
         assert "installed" not in captured.out
 
     def test_uninstall_service_works_without_rumps(self, monkeypatch):
