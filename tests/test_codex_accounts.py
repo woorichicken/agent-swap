@@ -14,6 +14,9 @@ import pytest
 from claude_swap import cli, codex_accounts
 from claude_swap.locking import FileLock
 
+posix_modes = pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="POSIX file modes")
+
 
 def _jwt(claims: dict) -> str:
     def encode(part: dict) -> str:
@@ -585,3 +588,44 @@ def test_cli_recent_prints_resume_commands(codex_home, monkeypatch, capsys):
     _run_cli(monkeypatch, "recent")
 
     assert "cd /w && codex resume tui-9" in capsys.readouterr().out
+
+
+def _refresh_token(path: Path) -> str:
+    return json.loads(path.read_bytes())["tokens"]["refresh_token"]
+
+
+def _save_from(tmp_path: Path, raw: bytes) -> codex_accounts.CodexSlot:
+    source = tmp_path / "incoming.json"
+    source.write_bytes(raw)
+    return codex_accounts.add(source)[0]
+
+
+@pytest.mark.parametrize("damage", ["corrupt", pytest.param("unreadable", marks=posix_modes)])
+@pytest.mark.parametrize("damaged_number, expected_number", [(1, 3), (2, 3)])
+def test_add_never_reuses_the_number_of_a_slot_it_cannot_read(
+    codex_home, tmp_path, damage, damaged_number, expected_number,
+):
+    _two_saved(codex_home, tmp_path)
+    damaged = codex_accounts.store_dir() / f"{damaged_number}.json"
+    if damage == "corrupt":
+        damaged.write_bytes(damaged.read_bytes()[:-20])
+    kept = damaged.read_bytes()
+    if damage == "unreadable":
+        damaged.chmod(0)
+
+    slot = _save_from(tmp_path, _auth("third@example.com", "acct-third", "t1"))
+
+    damaged.chmod(0o600)
+    assert damaged.read_bytes() == kept
+    assert slot.number == expected_number
+
+
+def test_owner_of_a_corrupt_slot_can_save_again_under_a_new_number(codex_home, tmp_path):
+    _two_saved(codex_home, tmp_path)
+    (codex_accounts.store_dir() / "2.json").write_bytes(b"{")
+
+    slot = _save_from(tmp_path, _auth(*WORK, "w2"))
+
+    assert slot.number == 3
+    assert codex_accounts.switch(WORK[0]).number == 3
+    assert _refresh_token(codex_home / "auth.json") == "w2"

@@ -195,8 +195,13 @@ def _slot_for(identity: CodexIdentity, slots: list[CodexSlot]) -> CodexSlot | No
     return next((slot for slot in slots if slot.identity.key == identity.key), None)
 
 
-def _next_number(slots: list[CodexSlot]) -> int:
-    return max((slot.number for slot in slots), default=0) + 1
+def _next_number() -> int:
+    """Counts file names, so a slot that cannot be read keeps its number."""
+    directory = store_dir()
+    if not directory.is_dir():
+        return 1
+    matches = (SLOT_FILE_PATTERN.match(path.name) for path in directory.iterdir())
+    return max((int(match.group(1)) for match in matches if match), default=0) + 1
 
 
 def add(source: Path | None = None) -> tuple[CodexSlot, bool]:
@@ -206,9 +211,8 @@ def add(source: Path | None = None) -> tuple[CodexSlot, bool]:
     if raw is None:
         raise CodexAccountError(f"no Codex login at {source}")
     identity = identity_of(raw)
-    slots = list_slots()
-    existing = _slot_for(identity, slots)
-    number = existing.number if existing else _next_number(slots)
+    existing = _slot_for(identity, list_slots())
+    number = existing.number if existing else _next_number()
     path = store_dir() / f"{number}.json"
     _write_private(path, raw)
     return CodexSlot(number, identity, path), existing is None
