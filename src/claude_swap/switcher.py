@@ -4129,8 +4129,8 @@ class ClaudeAccountSwitcher:
         # Now safe to perform destructive cleanup (new account data is in memory)
         if displace_slot:
             d_num, d_email, d_org = displace_slot
+            data = self._require_same_occupant(d_num, d_email, d_org)
             self._delete_account_files(d_num, d_email)
-            data = self._get_sequence_data()
             if int(d_num) in data["sequence"]:
                 data["sequence"].remove(int(d_num))
             del data["accounts"][d_num]
@@ -4351,8 +4351,8 @@ class ClaudeAccountSwitcher:
 
         if displace_slot:
             d_num, d_email, d_org = displace_slot
+            data = self._require_same_occupant(d_num, d_email, d_org)
             self._delete_account_files(d_num, d_email)
-            data = self._get_sequence_data()
             if int(d_num) in data["sequence"]:
                 data["sequence"].remove(int(d_num))
             del data["accounts"][d_num]
@@ -4402,6 +4402,22 @@ class ClaudeAccountSwitcher:
             f"{accent('Added')} Account {account_num}: {email} "
             f"{muted('[personal]')} {muted(f'(from {source_label})')}"
         )
+
+    def _require_same_occupant(self, num: str, email: str, org_uuid: str) -> dict:
+        """Re-read the accounts after a prompt; refuse if ``num`` changed hands."""
+        data = self._get_sequence_data() or {}
+        record = data.get("accounts", {}).get(num)
+        if (
+            not record
+            or record.get("email", "unknown") != email
+            or (record.get("organizationUuid", "") or "") != (org_uuid or "")
+        ):
+            raise ConfigError(
+                f"Account-{num} changed while waiting for an answer; it is no "
+                f"longer {email}. Nothing was changed. Check 'cswap list', "
+                "then retry."
+            )
+        return data
 
     def remove_account(self, identifier: str, assume_yes: bool = False) -> None:
         """Remove account from managed accounts.
@@ -4477,15 +4493,15 @@ class ClaudeAccountSwitcher:
                 print(dimmed("Cancelled"))
                 return
 
-        # Remove backup files
-        self._delete_account_files(account_num, email)
-
-        # Update sequence.json
-        del data["accounts"][account_num]
-        data["sequence"] = [n for n in data["sequence"] if n != int(account_num)]
-        data["lastUpdated"] = get_timestamp()
-
-        self._write_json(self.sequence_file, data)
+        with FileLock(self.lock_file):
+            data = self._require_same_occupant(
+                account_num, email, account_info.get("organizationUuid", "")
+            )
+            self._delete_account_files(account_num, email)
+            del data["accounts"][account_num]
+            data["sequence"] = [n for n in data["sequence"] if n != int(account_num)]
+            data["lastUpdated"] = get_timestamp()
+            self._write_json(self.sequence_file, data)
         self._logger.info(f"Removed account {account_num}: {email}")
         print(f"{accent('Removed')} Account-{account_num} ({email})")
 
@@ -7928,44 +7944,7 @@ class ClaudeAccountSwitcher:
         self._refuse_session_shell()
         legacy = get_legacy_backup_root()
         legacy_distinct = legacy != self.backup_dir
-
-        # Refuse while any session-mode claude is running: purging would pull
-        # its profile (and keychain entry) out from under a live process.
-        sessions_root = self.backup_dir / "sessions"
-        session_dirs = (
-            [d for d in sessions_root.iterdir() if d.is_dir()]
-            if sessions_root.is_dir()
-            else []
-        )
-        from claude_swap.session import scan_live_sessions
-
-        live = {}
-        unreadable = {}
-        for d in session_dirs:
-            sessions, bad = scan_live_sessions(d)
-            if sessions:
-                live[d.name] = [s.pid for s in sessions]
-            elif bad:
-                unreadable[d.name] = bad
-        if live:
-            details = "; ".join(
-                f"{name} (PID {', '.join(map(str, pids))})"
-                for name, pids in live.items()
-            )
-            raise SessionError(
-                f"Live session-mode Claude instance(s) found: {details}. "
-                "Exit them first, then retry --purge."
-            )
-        if unreadable:
-            details = "; ".join(
-                f"{name} ({n} record(s))" for name, n in unreadable.items()
-            )
-            raise SessionError(
-                f"Session records that could not be read: {details}. Whether a "
-                "Claude instance is live cannot be determined, and purging "
-                "would pull a live profile out from under it. Repair or remove "
-                "them, then retry --purge."
-            )
+        session_dirs = self._session_dirs_safe_to_purge()
 
         warning("This will remove ALL claude-swap data from your system:")
         print(f"  - Backup directory: {self.backup_dir}")
@@ -7985,6 +7964,7 @@ class ClaudeAccountSwitcher:
         if confirm.lower() != "y":
             print(dimmed("Cancelled"))
             return
+        session_dirs = self._session_dirs_safe_to_purge()
 
         removed_items = []
 
@@ -8064,3 +8044,46 @@ class ClaudeAccountSwitcher:
             print(f"\n{dimmed('No claude-swap data found to remove.')}")
 
         print(f"\n{accent('Purge complete.')}")
+
+    def _session_dirs_safe_to_purge(self) -> list[Path]:
+        """Every session profile; refuses while any may still be in use.
+
+        Purging would pull a live process's profile (and keychain entry) out
+        from under it.
+        """
+        sessions_root = self.backup_dir / "sessions"
+        session_dirs = (
+            [d for d in sessions_root.iterdir() if d.is_dir()]
+            if sessions_root.is_dir()
+            else []
+        )
+        from claude_swap.session import scan_live_sessions
+
+        live = {}
+        unreadable = {}
+        for d in session_dirs:
+            sessions, bad = scan_live_sessions(d)
+            if sessions:
+                live[d.name] = [s.pid for s in sessions]
+            elif bad:
+                unreadable[d.name] = bad
+        if live:
+            details = "; ".join(
+                f"{name} (PID {', '.join(map(str, pids))})"
+                for name, pids in live.items()
+            )
+            raise SessionError(
+                f"Live session-mode Claude instance(s) found: {details}. "
+                "Exit them first, then retry --purge."
+            )
+        if unreadable:
+            details = "; ".join(
+                f"{name} ({n} record(s))" for name, n in unreadable.items()
+            )
+            raise SessionError(
+                f"Session records that could not be read: {details}. Whether a "
+                "Claude instance is live cannot be determined, and purging "
+                "would pull a live profile out from under it. Repair or remove "
+                "them, then retry --purge."
+            )
+        return session_dirs
