@@ -1923,6 +1923,14 @@ class TestAdopt:
         clock.advance(300.0)
         assert set(store.reserve(["1"], IDENT, respect_plans=True)) == {"1"}
 
+    def test_a_header_readings_reset_caps_the_hold_too(self, store, clock):
+        usage = {
+            **self._usage_resetting_in(clock, 300.0),
+            "source": oauth.USAGE_SOURCE_HEADERS,
+        }
+        store.adopt({"1": (usage, 0.0)}, IDENT, hold_s=900.0)
+        assert store.entries(IDENT)["1"].held_until == pytest.approx(clock.now + 300.0)
+
     def test_a_scoped_windows_reset_caps_the_hold_too(self, store, clock):
         # A scoped window counts whichever models this machine watches.
         usage = self._usage_resetting_in(clock, 3000.0, scoped_s=120.0)

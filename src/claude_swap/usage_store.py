@@ -1332,7 +1332,7 @@ class UsageStore:
             # Every scoped window, not only the models this machine watches:
             # the store does not know them, and a hold lifted early costs one
             # fetch at most.
-            reset_at = _earliest_reset(row.get("lastGood"), ("all",))
+            reset_at = _earliest_reset(_every_window_of(row.get("lastGood")), ("all",))
             if reset_at is not None:
                 held_until = min(held_until, reset_at)
             if held_until > now:
@@ -1383,6 +1383,14 @@ class UsageStore:
             row["backoffUntil"] = None
 
         self._mutate(identities, nums, apply)
+
+
+def _every_window_of(usage: object) -> dict | None:
+    """The reading without its source: a header reading hides its windows from
+    decisions when one is missing, but the ones it has still reset."""
+    if not isinstance(usage, dict):
+        return None
+    return {key: value for key, value in usage.items() if key != "source"}
 
 
 def _still_describes_the_account(row: dict, now: float) -> bool:
