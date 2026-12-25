@@ -121,3 +121,43 @@ def test_control_a_large_slot_number(switcher, import_entries):
     import_entries(_entry(12345, "b@example.com"))
 
     assert _emails(switcher) == ["a@example.com", "b@example.com"]
+
+
+@pytest.mark.parametrize("named", [
+    {"emailAddress": "other@example.com"},
+    {"emailAddress": "c@example.com", "organizationUuid": "org-2"},
+], ids=["email", "organization"])
+def test_an_entry_that_names_two_accounts(switcher, import_entries, capsys, named):
+    wrong = _entry(3, "c@example.com", oauthAccount=named)
+    wrong["organizationUuid"] = "org-1"
+
+    import_entries(_entry(2, "b@example.com"), wrong)
+
+    assert _emails(switcher) == ["a@example.com", "b@example.com"]
+    assert "Skipped c@example.com" in capsys.readouterr().err
+
+
+def test_an_exported_account_whose_config_names_another(temp_home, switcher, capsys):
+    other = {"oauthAccount": {"emailAddress": "other@example.com"}}
+    _seed_account(switcher, 2, "b@example.com", config=other)
+    exported = temp_home / "out.cswap"
+
+    export_accounts(switcher, str(exported))
+
+    entry, = json.loads(exported.read_text())["accounts"]
+    assert entry["email"] == "a@example.com"
+    assert "Skipping Account-2 (b@example.com)" in capsys.readouterr().err
+    with pytest.raises(TransferError, match="another account"):
+        export_accounts(switcher, str(temp_home / "only.cswap"), account="2")
+
+
+@pytest.mark.parametrize("config", [
+    {"numStartups": 1},
+    {"oauthAccount": {"accountUuid": "uuid-2"}},
+    {"oauthAccount": {"emailAddress": "b@example.com", "organizationUuid": None}},
+    {"oauthAccount": {"emailAddress": "b@example.com", "organizationUuid": "org-1"}},
+], ids=["no-identity", "no-email", "no-organization", "organization-not-in-entry"])
+def test_control_older_files(switcher, import_entries, config):
+    import_entries(_entry(2, "b@example.com", **config))
+
+    assert _emails(switcher) == ["a@example.com", "b@example.com"]

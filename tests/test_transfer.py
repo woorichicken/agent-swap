@@ -28,7 +28,7 @@ from claude_swap.usage_store import FetchRecord
 SAMPLE_CREDS = {"accessToken": "tok-1", "refreshToken": "rtok-1", "expiresAt": 9999}
 SAMPLE_CONFIG = {
     "oauthAccount": {
-        "emailAddress": "user@example.com",
+        "emailAddress": "alice@example.com",
         "accountUuid": "acct-uuid",
         "organizationUuid": "org-uuid",
         "organizationName": "Acme",

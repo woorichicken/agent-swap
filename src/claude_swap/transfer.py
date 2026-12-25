@@ -105,6 +105,16 @@ def _validate_imported_account(switcher: ClaudeAccountSwitcher, account: dict) -
     return email, str(raw_number)
 
 
+def _names_another_account(config: dict, email: str, org_uuid: str) -> bool:
+    """Whether a config contradicts the account. What it leaves out does not."""
+    identity = config.get("oauthAccount")
+    if not isinstance(identity, dict):
+        return False
+    named_email = identity.get("emailAddress") or email
+    named_org = identity.get("organizationUuid") or org_uuid
+    return named_email != email or bool(org_uuid and named_org != org_uuid)
+
+
 def _leave_out(num: str, email: str, problem: str, asked_for: bool) -> None:
     """Refuse an account asked for by name; a full export only skips it."""
     if asked_for:
@@ -269,6 +279,12 @@ def export_accounts(
         config_obj = _parse_payload(config_text, f"config for {email}")
         if not full:
             config_obj = _slim_config(config_obj, f"config for {email}")
+        if _names_another_account(config_obj, email, org_uuid):
+            _leave_out(
+                num, email, "the config saved with it belongs to another account "
+                "— log in to it again, then run: cswap add", explicit_account,
+            )
+            continue
 
         # API-key accounts store the credential as a raw ``sk-ant-…`` string,
         # not OAuth JSON — carry it verbatim (and tag the kind) so the JSON parse
@@ -427,6 +443,11 @@ def import_accounts(
                     "after logging in"
                 )
                 continue
+        if _names_another_account(config_obj, email, org_uuid):
+            left_out.append(
+                f"{email}: the config saved with it belongs to another account"
+            )
+            continue
         key = (email, org_uuid)
         if key in seen_keys:
             raise TransferError(
