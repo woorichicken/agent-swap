@@ -624,6 +624,7 @@ def _import_envelope(
             "organizationUuid": entry["org_uuid"],
             "organizationName": entry["org_name"],
             "added": entry["added"],
+            **switcher._user_settings_of(data, entry["email"], entry["org_uuid"]),
         }
         if entry["kind"] == "api_key":
             new_record["kind"] = "api_key"
