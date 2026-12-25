@@ -2603,12 +2603,12 @@ class AutoSwitchEngine:
                 return TickOutcome.NO_ACTION
             if self.switcher.current_account_number() != leaving:
                 self._emit(NoSwitchEvent(
-                    reason="already-active",
+                    reason="accounts-changed",
                     detail=f"account {leaving} is no longer the one in use"))
                 return TickOutcome.NO_ACTION
             outdated = self._outdated_decision(number, owner)
             if outdated:
-                self._emit(NoSwitchEvent(reason="no-viable-target", detail=outdated))
+                self._emit(NoSwitchEvent(reason="accounts-changed", detail=outdated))
                 return TickOutcome.NO_ACTION
 
             result = self.switcher.switch_to(number, json_output=True)

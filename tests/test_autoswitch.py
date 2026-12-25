@@ -7674,7 +7674,7 @@ class TestTheUserActsDuringATick:
 
         assert outcome is TickOutcome.NO_ACTION
         assert harness.active_number() == 1
-        assert self._reasons(harness) == ["no-viable-target"]
+        assert self._reasons(harness) == ["accounts-changed"]
 
     def test_an_account_the_user_just_picked_is_not_undone(self, harness, monkeypatch):
         outcome = self._tick_while(
@@ -7683,7 +7683,7 @@ class TestTheUserActsDuringATick:
 
         assert outcome is TickOutcome.NO_ACTION
         assert harness.active_number() == 2
-        assert self._reasons(harness) == ["already-active"]
+        assert self._reasons(harness) == ["accounts-changed"]
 
     def test_a_number_that_changed_hands_is_not_switched_to(self, harness, monkeypatch):
         outcome = self._tick_while(
@@ -7691,7 +7691,7 @@ class TestTheUserActsDuringATick:
 
         assert outcome is TickOutcome.NO_ACTION
         assert harness.active_number() == 1
-        assert self._reasons(harness) == ["no-viable-target"]
+        assert self._reasons(harness) == ["accounts-changed"]
 
 
 class TestAnUnreadableCredentialKeepsItsQuarantine:
