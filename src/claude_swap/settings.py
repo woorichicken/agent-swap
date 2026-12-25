@@ -259,6 +259,12 @@ def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
             clamped = num(value, spec.default, spec.lo, spec.hi)
             kwargs[spec.field] = int(clamped) if spec.kind == "int" else clamped
         elif spec.kind == "bool":
+            if not isinstance(value, int):  # bool("false") is True
+                _logger.warning(
+                    "settings.json: %s %r is not true or false; using %r",
+                    spec.dotted, value, spec.default,
+                )
+                value = spec.default
             kwargs[spec.field] = bool(value)
         elif spec.kind == "string":
             # A non-empty string keeps as-is; anything else reverts to default

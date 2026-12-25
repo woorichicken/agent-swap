@@ -524,3 +524,30 @@ class TestWeeklyThreshold:
     def test_cli_value_is_clamped(self):
         merged = merged_with_cli(AutoSwitchSettings(), _args(weekly_threshold=970.0))
         assert merged.weekly_threshold == 99.9
+
+
+@pytest.mark.parametrize("written, loaded", [
+    ("false", False), ("true", False), ([], False), (None, False), (0.5, False),
+    (False, False), (True, True), (0, False), (1, True),
+])
+def test_only_real_booleans_let_auto_switch_use_paid_api_keys(
+    tmp_path: Path, written, loaded,
+):
+    settings_path(tmp_path).write_text(
+        json.dumps({"autoswitch": {"includeApiKeyAccounts": written}}))
+
+    assert load_settings(tmp_path).include_api_key_accounts is loaded
+
+
+@pytest.mark.parametrize("load, section, key, field", [
+    (load_run_settings, "run", "shareHistory", "share_history"),
+    (load_update_settings, "updates", "check", "check"),
+    (load_usage_settings, "usage", "headerProbe", "header_probe"),
+])
+@pytest.mark.parametrize("written", ["false", "true"])
+def test_text_in_the_other_boolean_settings_reads_as_the_default(
+    tmp_path: Path, load, section, key, field, written,
+):
+    settings_path(tmp_path).write_text(json.dumps({section: {key: written}}))
+
+    assert getattr(load(tmp_path), field) is SETTING_SPECS[f"{section}.{key}"].default
