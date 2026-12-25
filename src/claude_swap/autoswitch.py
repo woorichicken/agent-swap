@@ -1162,6 +1162,7 @@ class AutoSwitchEngine:
         # global rather than raising mid-tick.
         policies = self.switcher.account_policies()
         thresholds = self._resolve_thresholds(settings, policies=policies)
+        owners = {num: self._slot_owner(num) for num in policies}
         # Cadence follows the same snapshot, and does so BEFORE collection is
         # planned below — see `_refresh_poll_policy_inputs`.
         self._refresh_poll_policy_inputs(thresholds)
@@ -1638,7 +1639,7 @@ class AutoSwitchEngine:
                     continue
                 # Dry-run stops at the decision: no token refresh, no
                 # quarantine writes — freshening is a mutation.
-                return self._perform(num, email, trigger, left_snapshot)
+                return self._perform(num, email, trigger, left_snapshot, owners.get(num))
             status = self._freshen_target(num, email)
             if status == "identity-conflict":
                 # The slot's credential is alive but belongs to a different
@@ -1670,7 +1671,7 @@ class AutoSwitchEngine:
             if status == "skip-live-session":
                 held_by_session.append(num)
                 continue
-            return self._perform(num, email, trigger, left_snapshot)
+            return self._perform(num, email, trigger, left_snapshot, owners.get(num))
 
         if systemic or transient_failure:
             self._emit(
@@ -2514,6 +2515,7 @@ class AutoSwitchEngine:
         email: str,
         trigger: str,
         left: tuple[float | None, float],
+        owner: tuple[str, str] | None,
     ) -> TickOutcome:
         if self.dry_run:
             current = self.switcher.current_account_number()
@@ -2540,6 +2542,10 @@ class AutoSwitchEngine:
             state = self._read_state()
             if trigger in ("proactive", "consume-first", "priority") and self._in_cooldown(state):
                 self._emit(NoSwitchEvent(reason="cooldown"))
+                return TickOutcome.NO_ACTION
+            outdated = self._outdated_decision(number, owner)
+            if outdated:
+                self._emit(NoSwitchEvent(reason="no-viable-target", detail=outdated))
                 return TickOutcome.NO_ACTION
 
             result = self.switcher.switch_to(number, json_output=True)
@@ -2595,6 +2601,20 @@ class AutoSwitchEngine:
         return TickOutcome.SWITCHED
 
     # -- helpers --------------------------------------------------------------
+
+    def _slot_owner(self, number: str) -> tuple[str, str]:
+        identity = self.switcher.account_identity(number)
+        return identity["email"], identity["organizationUuid"]
+
+    def _outdated_decision(
+        self, number: str, owner: tuple[str, str] | None
+    ) -> str | None:
+        """What the user changed since this tick chose ``number``, if it matters."""
+        if self._slot_owner(number) != owner:
+            return f"account {number} is another account now"
+        if self.switcher.is_account_disabled(number):
+            return f"account {number} was just disabled"
+        return None
 
     def _binding(
         self, value: dict | str | None, settings: AutoSwitchSettings, line: float

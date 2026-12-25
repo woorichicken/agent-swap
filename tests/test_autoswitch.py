@@ -7637,3 +7637,49 @@ class TestBlockedDecisionsAreLogged:
             harness.engine = harness._make_engine(dry_run=True)
             harness.tick_with_usage({"1": _usage(95), "2": _usage(100), "3": _usage(94)})
         assert self._messages(caplog) == []
+
+
+class TestTheUserActsDuringATick:
+    """What the user did while a tick was reading usage beats what it decided."""
+
+    LEAVE_ONE_FOR_THREE = {"1": _usage(95), "2": _usage(50), "3": _usage(10)}
+
+    def _tick_while(self, harness, monkeypatch, act) -> TickOutcome:
+        real = harness.switcher.live_session_pids_for
+        done = []
+
+        def act_once_then_read(*args, **kwargs):
+            if not done:
+                done.append(True)
+                act()
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(
+            harness.switcher, "live_session_pids_for", act_once_then_read)
+        outcome = harness.tick_with_usage(self.LEAVE_ONE_FOR_THREE)
+        assert done, "premise: the user acted inside the tick"
+        return outcome
+
+    def _reasons(self, harness) -> list[str]:
+        return [e.reason for e in harness.events if isinstance(e, NoSwitchEvent)]
+
+    def test_an_untouched_tick_moves(self, harness, monkeypatch):
+        assert self._tick_while(harness, monkeypatch, lambda: None) is TickOutcome.SWITCHED
+        assert harness.active_number() == 3
+
+    def test_an_account_disabled_meanwhile_is_not_switched_to(self, harness, monkeypatch):
+        outcome = self._tick_while(
+            harness, monkeypatch,
+            lambda: harness.switcher.set_account_disabled("3", True))
+
+        assert outcome is TickOutcome.NO_ACTION
+        assert harness.active_number() == 1
+        assert self._reasons(harness) == ["no-viable-target"]
+
+    def test_a_number_that_changed_hands_is_not_switched_to(self, harness, monkeypatch):
+        outcome = self._tick_while(
+            harness, monkeypatch, lambda: harness.switcher.swap_accounts("2", "3"))
+
+        assert outcome is TickOutcome.NO_ACTION
+        assert harness.active_number() == 1
+        assert self._reasons(harness) == ["no-viable-target"]
