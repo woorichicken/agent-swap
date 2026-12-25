@@ -74,6 +74,7 @@ AGENT_ICON_APPS = {
 AGENT_ICON_URLS = {
     "muse": "https://dev.meta.ai/favicon.ico",
     "byteplus": "https://sf-bpcms.bytepluscdn.com/obj/byteplus-public-aiso/portal/assets/favicon.png",
+    "devin": "https://devin.ai/favicon.ico",
 }
 AGENT_USAGE_URLS = {
     "claude": "https://claude.ai/settings/usage",
@@ -81,6 +82,7 @@ AGENT_USAGE_URLS = {
     "muse": "https://dev.meta.ai/",
     "antigravity": "https://antigravity.google/docs/cli/commands/usage",
     "byteplus": "https://console.byteplus.com/ark/region:ark+ap-southeast-1/subscription/coding-plan",
+    "devin": "https://app.devin.ai/settings/usage",
 }
 
 
@@ -136,6 +138,7 @@ AGENT_STATUS_COMMANDS = {
     "muse": ("Usage details", "muse usage"),
     "antigravity": ("List models", "agy models"),
     "byteplus": ("Usage details", "arkcli usage plan"),
+    "devin": ("Open Devin", "devin"),
 }
 
 
@@ -182,6 +185,8 @@ def agent_of_line(line: str) -> str | None:
         return "antigravity"
     if line.startswith("BytePlus"):
         return "byteplus"
+    if line.startswith("Devin"):
+        return "devin"
     return None
 
 # Codex/Muse/Antigravity/BytePlus usage refresh cadence for the menu bar (seconds).
@@ -254,6 +259,7 @@ class MenuBarSettings:
     show_muse: bool = True  # Muse usage row in the menu
     show_antigravity: bool = True  # Antigravity status row in the menu
     show_byteplus: bool = True  # BytePlus Coding Plan usage row in the menu
+    show_devin: bool = True  # Devin usage row in the menu; off also stops opening devin
 
     @classmethod
     def load(cls, path: Path) -> "MenuBarSettings":
@@ -823,13 +829,15 @@ def run(switcher) -> int:
             """
             now = time.time()
             if not full and now - getattr(self, "_other_agents_at", 0) < OTHER_AGENTS_INTERVAL:
-                return False
+                return self._refresh_devin()
             allow_agy_probe = (now - getattr(self, "_agy_probe_at", 0)) >= ANTIGRAVITY_INTERVAL
             try:
                 from claude_swap.agent_usage import read_other_agents
                 updated = read_other_agents(
                     agy_max_age=ANTIGRAVITY_INTERVAL,
                     allow_agy_probe=allow_agy_probe,
+                    include_devin=self.settings.show_devin,
+                    force_devin=self._take_force_devin(),
                 )
                 prev = getattr(self, "_other_agents", None) or {}
                 # If Antigravity probe was skipped (within 10m cooldown) and cache missed,
@@ -853,6 +861,27 @@ def run(switcher) -> int:
             except Exception:
                 self.switcher._logger.debug("menubar other-agents read failed", exc_info=True)
                 return False
+
+        def _take_force_devin(self) -> bool:
+            force = getattr(self, "_force_devin", False)
+            self._force_devin = False
+            return force
+
+        def _refresh_devin(self) -> bool:
+            """Pick up a finished background Devin read without waiting for the 5m refresh."""
+            if not self.settings.show_devin:
+                return False
+            try:
+                from claude_swap.devin_usage import read_devin_usage
+                reading = read_devin_usage()
+            except Exception:
+                self.switcher._logger.debug("menubar devin read failed", exc_info=True)
+                return False
+            agents = getattr(self, "_other_agents", None) or {}
+            if reading is None or reading == agents.get("devin"):
+                return False
+            self._other_agents = {**agents, "devin": reading}
+            return True
 
         def _refresh_codex_account_usage(self):
             try:
@@ -1096,6 +1125,7 @@ def run(switcher) -> int:
                 "muse": self.settings.show_muse,
                 "antigravity": self.settings.show_antigravity,
                 "byteplus": self.settings.show_byteplus,
+                "devin": self.settings.show_devin,
             }
             return [a for a in readings if shown.get(a, True)]
 
@@ -1273,6 +1303,7 @@ def run(switcher) -> int:
                 ("muse", "Muse"),
                 ("antigravity", "Antigravity"),
                 ("byteplus", "BytePlus"),
+                ("devin", "Devin"),
             ):
                 ch = rumps.MenuItem(label, callback=self._make_toggle_agent(agent),
                                     icon=agent_icon_path(agent), dimensions=[16, 16], template=False)
@@ -1432,7 +1463,9 @@ def run(switcher) -> int:
                 return
             self.refresh_async()
 
-        def on_refresh_now(self, _sender):
+        def on_refresh_now(self, sender):
+            # Codex actions call this with None; only the menu click may skip Devin's wait.
+            self._force_devin = sender is not None
             self.refresh_async(full=True)  # explicit user refresh → full pass
 
         def on_quit(self, _sender):

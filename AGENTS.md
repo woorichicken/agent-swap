@@ -19,10 +19,18 @@ Before proposing a new mechanism for another agent (Codex, BytePlus, ...), read 
 - So the way to move a conversation is close it and `codex resume <id>`; `aswap codex recent` lists the commands. Resuming a conversation started on another login was not tried yet (the other login was at its 5h limit).
 - Other tools, checked 2026-12-15: `Loongphy/codex-auth`, `shx2005/codex-account-switcher` swap the file and ask for a restart (same as here). `Lampese/codex-switcher` closes Codex, switches, then `codex queue --thread <id> --message "Continue the previous task."` and opens `codex://threads/<id>` (`src-tauri/src/commands/session_recovery.rs`). Switching without a restart needs a local proxy that swaps the auth header per request (`isxlan0/Codex_AccountSwitch`) or a Codex fork (`Loongphy/codext`).
 
+## Devin usage
+
+- `devin_usage.py` never makes a caller wait: `read_devin_usage` returns the state file and starts `python -m claude_swap.devin_usage` when a read is due. Keep it that way, because a macOS dialog can hold `devin` with no output at all.
+- `devin` is started through `/bin/sh`: `subprocess.Popen` returns only after `exec` succeeds, so starting it directly could block with no timeout.
+- `devin` 3000.18.2 sends the names and descriptions in `~/.agents/skills` to its server even with every import setting off (measured 2026-12-24). Always open it with the separate home from `_prepare_home`.
+- Type only after devin's own prompt is on the screen. Enter on a login or update question would answer it.
+
 ## Tests
 
 - `tests/conftest.py` guards the real stores with an audit hook. To reach the real home inside a test, use `conftest._HOME_AT_FREEZE_TIME`; `_REAL_PATH_HOME()` in `tests/test_real_store_guard.py` resolves to the isolated test home.
 - Run only the tests for the changed scope, e.g. `uv run pytest tests/test_codex_accounts.py tests/test_menubar.py`.
+- `tests/conftest.py` points `ASWAP_DEVIN_BIN` at a missing file, so no test opens the real `devin`.
 
 ## Installed copy
 

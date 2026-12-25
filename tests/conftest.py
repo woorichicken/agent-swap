@@ -939,3 +939,11 @@ def _isolate_byteplus_cache(tmp_path, monkeypatch):
     """BytePlus 사용량 캐시는 시험마다 격리한다 — 개발자의 실제 캐시를 읽거나 쓰지 않는다."""
     if "ASWAP_BYTEPLUS_CACHE" not in os.environ:
         monkeypatch.setenv("ASWAP_BYTEPLUS_CACHE", str(tmp_path / "byteplus-cache.json"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_devin(tmp_path, monkeypatch):
+    """A test never opens the developer's real devin or reads its login."""
+    monkeypatch.setenv("ASWAP_DEVIN_BIN", str(tmp_path / "missing-devin"))
+    monkeypatch.setenv("ASWAP_DEVIN_HOME", str(tmp_path / "devin-login"))
+    monkeypatch.setenv("ASWAP_DEVIN_CACHE", str(tmp_path / "devin-cache" / "devin_usage.json"))

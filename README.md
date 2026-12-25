@@ -29,7 +29,7 @@
 
 - **Switch without logging out.** Keep several Claude accounts and move between them from the Claude Code CLI or the VS Code extension.
 - **Switch before the limit.** `cswap auto` moves to another account before you hit a rate limit.
-- **Every limit in one place.** A live dashboard tracks usage for every account, and `aswap list` adds Codex, Muse, Antigravity (5h / 7d group quota via `/usage` when `pyte` is installed), and BytePlus Coding Plan (`arkcli` 5h / weekly / monthly).
+- **Every limit in one place.** A live dashboard tracks usage for every account, and `aswap list` adds Codex, Muse, Antigravity (5h / 7d group quota via `/usage` when `pyte` is installed), BytePlus Coding Plan (`arkcli` 5h / weekly / monthly), and Devin (weekly limit via `/usage` when `pyte` is installed).
 - **Run accounts in parallel.** Session mode keeps more than one account going at the same time.
 - **A macOS menu bar.** Usage at a glance, with a click to switch.
 
@@ -44,7 +44,7 @@ cswap add
 # In claude, /login with another account (do not /logout first), save it too
 cswap add
 
-# Every account's 5-hour / 7-day usage, plus Codex, Muse, and BytePlus
+# Every account's 5-hour / 7-day usage, plus Codex, Muse, BytePlus, and Devin
 aswap list
 
 # Switch, or let it switch for you before the limit
@@ -73,17 +73,18 @@ An MIT fork of [claude-swap](https://github.com/realiti4/claude-swap). It keeps 
 existing Claude accounts, data, and the `cswap` command, and adds:
 
 - `aswap` / `agent-swap` commands.
-- Read-only Codex, Muse, Antigravity, and BytePlus usage in `aswap list` and the menu bar
+- Read-only Codex, Muse, Antigravity, BytePlus, and Devin usage in `aswap list` and the menu bar
   (Codex 5h / weekly / credits; Muse today's requests, tokens, and estimated cost from
   local session logs; Antigravity 5h / 7d quota by model group cached from `agy`
   `/usage` with masked account and recent conversations; BytePlus Coding Plan 5h /
-  weekly / monthly from `arkcli usage plan`, cached 5 minutes).
+  weekly / monthly from `arkcli usage plan`, cached 5 minutes; Devin weekly limit and
+  time to reset from `devin` `/usage`, read in the background every 10 minutes).
 - A menu bar grouped by agent: Claude accounts, then one row per agent with a
   submenu (usage page, sign in / change account in Terminal for Codex/Muse, status). "Add
   account" covers Claude, Codex, and Muse; Settings → Agents in menu hides rows.
 
 Codex logins can be saved and switched with `aswap codex` (below). Muse, Antigravity,
-and BytePlus keep one login each — agent-swap reads them but never switches their accounts.
+BytePlus, and Devin keep one login each — agent-swap reads them but never switches their accounts.
 
 ### Codex accounts
 
@@ -240,6 +241,27 @@ Each carries `status` (`ok` or `unavailable`); failures include a `reason`.
 Set `ASWAP_CODEX_BIN`, `ASWAP_MUSE_BIN`, `ASWAP_MUSE_HOME`, `ASWAP_AGY_BIN`,
 `ASWAP_AGY_HOME`, `ASWAP_AGY_CACHE`, `ASWAP_ARKCLI_BIN`, or `ASWAP_BYTEPLUS_CACHE`
 to override executables, state directories, or the Antigravity / BytePlus cache files.
+For Devin: `ASWAP_DEVIN_BIN`, `ASWAP_DEVIN_HOME` (the folder with `credentials.toml`), and
+`ASWAP_DEVIN_CACHE`.
+
+**Devin** shows its weekly limit, the time until it resets, and a daily limit when the CLI
+lists one. `devin` has no usage command, so agent-swap opens it in a PTY (`pyte`, included in
+the `menubar` and `antigravity` extras), types `/usage`, reads the panel, and closes it. No
+message is sent. This runs in the background, so `aswap list` and the menu bar never wait for
+it: the first call says `checking, ready in about 15s`, and later calls show the last reading
+(up to 1 hour old) while a new one is taken.
+
+- A read stops after 30 seconds. After a failure the next try waits 30 minutes, then 2 hours,
+  then 6 hours. "Refresh now" in the menu bar tries at once, and so does the
+  next read after you sign in again or update `devin`.
+- `no response — run devin once in Terminal` usually means macOS is asking whether to open
+  `devin`. Run it once, choose Open, then use "Refresh now".
+- `devin` sends the names and descriptions of the skills in `~/.agents/skills` to its server,
+  so agent-swap opens it with a separate home folder that holds only a link to your login.
+- Hiding Devin (Settings → Agents in menu) also stops the menu bar from opening `devin`.
+  `aswap list` still reads it.
+- `aswap list --json` has `devin` with `daily` / `weekly` (`usedPercent`, `resetsAt`; `null`
+  when not listed) and `fetchedAt`.
 
 Or let agent-swap auto-pick by remaining quota — `cswap switch --strategy best` (most quota left) or `--strategy next-available` (skip rate-limited accounts).
 
