@@ -1169,3 +1169,25 @@ def test_add_from_takes_a_file_not_known_to_be_older(saved_and_file, stamp):
 
     assert (again.number, created) == (slot.number, False)
     assert json.loads(slot.path.read_bytes())["tokens"]["refresh_token"] == "new"
+
+
+@pytest.mark.parametrize("usage, unread", [
+    ({1: {"status": "unavailable", "reason": "HTTP 503"}, 2: {"status": "token_expired"}},
+     ["login 1 (HTTP 503)"]),
+    ({1: {"status": "token_expired"}, 2: {}}, ["login 1 (token expired)"]),
+    ({1: _usage(100), 2: {"status": "token_expired"}}, ["login 2 (token expired)"]),
+    ({1: _usage(40), 2: {"status": "token_expired"}}, []),
+    ({1: _usage(100), 2: _usage(100)}, []),
+])
+@pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
+def test_cli_auto_says_which_usage_it_could_not_read(
+    codex_home, tmp_path, monkeypatch, capsys, usage, unread, dry_run,
+):
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(codex_accounts, "read_all_usage", lambda: usage)
+
+    _run_cli(monkeypatch, "auto", *dry_run)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("Staying on login 1 (threshold ")
+    assert lines[1:] == [f"Could not read the usage of {what}." for what in unread]

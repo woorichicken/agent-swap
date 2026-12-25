@@ -555,6 +555,19 @@ def _peak_percent(usage: dict | None, threshold: float) -> float | None:
     return peak
 
 
+def unread_reason(usage: dict | None, threshold: float) -> str | None:
+    """Why auto-switch could not use this reading, or None when it could."""
+    if _peak_percent(usage, threshold) is not None:
+        return None
+    if not usage:
+        return "not read"
+    if usage.get("status") == "token_expired":
+        return "token expired"
+    if usage.get("partial"):
+        return "one of its limits came without a value"
+    return usage.get("reason") or "no limits reported"
+
+
 def pick_auto_target(
     usage_by_number: dict[int, dict], live_number: int, threshold: float,
 ) -> int | None:

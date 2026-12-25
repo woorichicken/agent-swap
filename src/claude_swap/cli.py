@@ -1325,6 +1325,13 @@ Examples:
                       if args.dry_run else None)
             if target is None:
                 print(f"Staying on login {live_slot.number} (threshold {threshold:g}%).")
+                at_line = codex_accounts.live_at_threshold(usage, threshold)
+                needed = ([live_slot.number] if at_line is None
+                          else sorted(usage) if at_line else [])
+                for number in needed:
+                    reason = codex_accounts.unread_reason(usage.get(number), threshold)
+                    if reason:
+                        print(f"Could not read the usage of login {number} ({reason}).")
                 return
             print(f"Would switch login {live_slot.number} -> {target} "
                   f"(threshold {threshold:g}%).")
