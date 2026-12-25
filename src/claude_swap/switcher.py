@@ -2758,10 +2758,11 @@ class ClaudeAccountSwitcher:
                     "Slot lock unavailable after consuming account %s's "
                     "grant; successor stashed for the next pass.",
                 )
-        except Exception:
+        except BaseException as error:
             # The grant IS consumed and callers (the thread-pooled collect
             # pass) promise never to raise: a persist OR stash failure must
-            # not escape. Last resort is the stash; if that also fails
+            # not escape (Ctrl-C does, once the successor is stashed). Last
+            # resort is the stash; if that also fails
             # (same-dir I/O error, e.g. disk full), the successor survives
             # only in this return value — say so loudly.
             self._logger.warning(
@@ -2786,6 +2787,8 @@ class ClaudeAccountSwitcher:
                     "storage failure, then re-login and `cswap add` if the "
                     "slot strikes.", account_num, exc_info=True,
                 )
+            if not isinstance(error, Exception):
+                raise
         if stashed_reason in _DEMOTING_STASH_REASONS:
             # The successor is parked, not persisted: the slot still holds the
             # generation whose grant we just spent. Callers read `error is
