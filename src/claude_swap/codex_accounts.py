@@ -47,6 +47,7 @@ else:
 
 AUTH_FILENAME = "auth.json"
 AUTH_LOCK_FILENAME = "auth.json.lock"
+STORE_LOCK_FILENAME = ".lock"
 STORE_DIRNAME = "codex"
 CHATGPT_AUTH_MODE = "chatgpt"
 SLOT_FILE_PATTERN = re.compile(r"^(\d+)\.json$")
@@ -152,11 +153,8 @@ def _write_private(path: Path, raw: bytes) -> None:
 
 
 @contextmanager
-def _auth_lock(*, wait: bool = True) -> Iterator[None]:
-    """Guards the live file and the saved slots. Not reentrant."""
-    lock_path = paths.get_codex_home() / AUTH_LOCK_FILENAME
+def _file_lock(lock_path: Path, *, wait: bool) -> Iterator[None]:
     try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as exc:
         raise CodexAuthLockError(f"cannot lock {lock_path}: {exc.strerror}") from exc
@@ -181,6 +179,25 @@ def _auth_lock(*, wait: bool = True) -> Iterator[None]:
             _unlock(fd)
     finally:
         os.close(fd)
+
+
+@contextmanager
+def _auth_lock(*, wait: bool = True) -> Iterator[None]:
+    """Guards the live file, then the saved slots, which every CODEX_HOME shares.
+
+    Not reentrant.
+    """
+    home = paths.get_codex_home()
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise CodexAuthLockError(f"cannot lock {home}: {exc.strerror}") from exc
+    with _file_lock(home / AUTH_LOCK_FILENAME, wait=wait):
+        if not store_dir().is_dir():
+            yield
+            return
+        with _file_lock(store_dir() / STORE_LOCK_FILENAME, wait=wait):
+            yield
 
 
 def list_slots() -> list[CodexSlot]:
@@ -233,16 +250,20 @@ def _next_number() -> int:
     return max((int(match.group(1)) for match in matches if match), default=0) + 1
 
 
+def _read_login(source: Path) -> tuple[bytes, CodexIdentity]:
+    raw = _read_bytes(source)
+    if raw is None:
+        raise CodexAccountError(f"no Codex login at {source}")
+    return raw, identity_of(raw)
+
+
 def add(source: Path | None = None) -> tuple[CodexSlot, bool]:
     """Save a login into its account's slot. Returns ``(slot, created)``."""
     source = source or auth_path()
-    if not source.exists():
-        raise CodexAccountError(f"no Codex login at {source}")
+    _read_login(source)  # a refused login must not create the store
+    store_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
     with _auth_lock():
-        raw = _read_bytes(source)
-        if raw is None:
-            raise CodexAccountError(f"no Codex login at {source}")
-        identity = identity_of(raw)
+        raw, identity = _read_login(source)
         saved = _slots_for(identity, list_slots())
         numbers = [slot.number for slot in saved] or [_next_number()]
         for number in numbers:

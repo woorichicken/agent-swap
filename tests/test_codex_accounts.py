@@ -1025,3 +1025,44 @@ def test_cli_reports_an_unreadable_auth_file_in_one_line(
     assert exc.value.code == 1
     assert capsys.readouterr().err.startswith("Error: ")
     assert len(codex_accounts.list_slots()) == 2
+
+
+def test_adds_from_two_codex_homes_at_once_keep_both_logins(
+    codex_home, tmp_path, monkeypatch,
+):
+    other_home = tmp_path / "other-codex-home"
+    other_home.mkdir()
+    sources = {}
+    for name, who in (("first", PERSONAL), ("second", WORK)):
+        sources[name] = tmp_path / f"{name}.json"
+        sources[name].write_bytes(_auth(*who, "r1"))
+    codex_accounts.store_dir().mkdir(parents=True)
+    homes = {"rival": other_home}
+    monkeypatch.setattr(codex_accounts.paths, "get_codex_home",
+                        lambda: homes.get(threading.current_thread().name, codex_home))
+    real_next, rivals = codex_accounts._next_number, []
+
+    def next_number_then_rival():
+        number = real_next()
+        if not rivals:
+            rivals.append(threading.Thread(
+                target=codex_accounts.add, args=(sources["second"],), name="rival"))
+            rivals[0].start()
+            rivals[0].join(timeout=0.5)
+        return number
+
+    monkeypatch.setattr(codex_accounts, "_next_number", next_number_then_rival)
+    codex_accounts.add(sources["first"])
+    rivals[0].join(timeout=6)
+
+    assert {s.identity.email for s in codex_accounts.list_slots()} == {PERSONAL[0], WORK[0]}
+
+
+def test_a_refused_add_does_not_create_the_store(codex_home, tmp_path):
+    source = tmp_path / "bad.json"
+    source.write_bytes(b"{}")
+
+    with pytest.raises(codex_accounts.CodexAccountError):
+        codex_accounts.add(source)
+
+    assert not codex_accounts.store_dir().exists()
