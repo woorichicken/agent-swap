@@ -976,3 +976,21 @@ def test_recent_sessions_lists_each_day_once_and_opens_only_recent_files(
     assert [s.session_id for s in sessions] == ["long"]
     assert len(listed) == len(set(listed)) == 1 + 30
     assert len(opened) == 1
+
+
+@pytest.mark.parametrize("action", ["switch", "remove"])
+def test_an_empty_target_does_not_pick_the_login_without_email(
+    codex_home, monkeypatch, capsys, action,
+):
+    _set_live(codex_home, _auth_without_email("user-a", "a1"))
+    codex_accounts.add()
+    _set_live(codex_home, _auth(*PERSONAL, "r1"))
+    codex_accounts.add()
+    monkeypatch.setattr(cli, "_running_codex_processes", lambda: [])
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(monkeypatch, action, "")
+
+    assert exc.value.code == 1
+    assert len(codex_accounts.list_slots()) == 2
+    assert _live(codex_home) == _auth(*PERSONAL, "r1")

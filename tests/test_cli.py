@@ -2001,3 +2001,16 @@ def test_unclaimed_reason_words_name_the_entry_and_keep_the_code():
         "a refreshed login that could not be written back")
     assert cli.unclaimed_reason_words("something-new") == "something-new"
     assert cli.unclaimed_reason_words(None) == "kept with no record of why"
+
+
+@pytest.mark.parametrize(
+    "verb", ["switch", "remove", "export", "import", "import-usage", "disable", "enable"])
+def test_an_empty_value_fails_instead_of_doing_nothing(temp_home, monkeypatch, capsys, verb):
+    monkeypatch.setattr("claude_swap.update_check.check_for_update", lambda _version: None)
+    with patch.object(sys, "argv", ["cswap", verb, ""]), \
+         patch("os.geteuid", return_value=1000, create=True), \
+         pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code not in (0, None)
+    assert capsys.readouterr().err

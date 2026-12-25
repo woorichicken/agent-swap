@@ -1719,6 +1719,16 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
     ):
         parser.error("no command given — try '%(prog)s help'" % {"prog": _prog_name()})
 
+    for command, value in (
+        ("switch", args.switch_to),
+        ("remove", args.remove_account),
+        ("export", args.export),
+        ("import", args.import_),
+        ("import-usage", args.import_usage),
+    ):
+        if value == "":
+            parser.error(f"'{command}' got an empty value")
+
     if args.token_status and not args.list:
         parser.error("--token-status can only be used with 'list'")
 

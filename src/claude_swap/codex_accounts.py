@@ -282,6 +282,8 @@ def _capture_live_locked() -> CodexSlot | None:
 
 
 def resolve(target: str, slots: list[CodexSlot] | None = None) -> CodexSlot:
+    if not target.strip():
+        raise CodexAccountError("no login given; use its number or email")
     slots = list_slots() if slots is None else slots
     if target.isdigit():
         match = next((slot for slot in slots if slot.number == int(target)), None)
