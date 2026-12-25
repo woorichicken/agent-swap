@@ -7,6 +7,7 @@ queued and run on demand, so nothing here waits or races.
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import types
@@ -14,6 +15,7 @@ import types
 import pytest
 
 from claude_swap import codex_accounts, menubar
+from claude_swap.settings import set_setting, settings_path
 from tests.test_autoswitch import EngineHarness
 from tests.test_codex_accounts import PERSONAL, WORK, _auth, _two_saved
 
@@ -257,3 +259,97 @@ def test_codex_row_refuses_after_its_number_went_to_another_login(
 
     assert _live_email() == PERSONAL[0]
     assert gui.notifications[-1][1] == "Codex switch failed"
+
+
+class RecordingEngine:
+    started: list["RecordingEngine"] = []
+
+    def __init__(self, _switcher, settings, _on_event, *, dry_run=False):
+        self.settings = settings
+        self.stopped = False
+        RecordingEngine.started.append(self)
+
+    def run_loop(self):
+        pass
+
+    def stop(self):
+        self.stopped = True
+
+
+@pytest.fixture
+def engines(monkeypatch):
+    RecordingEngine.started = []
+    monkeypatch.setattr("claude_swap.autoswitch.AutoSwitchEngine", RecordingEngine)
+    return RecordingEngine.started
+
+
+AUTO_SWITCH = "Claude auto-switch"
+
+
+def test_a_line_set_in_the_terminal_reaches_the_running_engine(engines, app, gui, accounts):
+    gui.click("Enabled", under=AUTO_SWITCH)
+    app.on_sync_tick(None)
+    assert [engine.settings.threshold for engine in engines] == [90]
+
+    set_setting(accounts.backup_dir, "autoswitch.threshold", "80")
+    app.on_sync_tick(None)
+    app.on_sync_tick(None)
+
+    assert gui.row("Switch at 80%", under=AUTO_SWITCH).state == 1
+    assert [(e.settings.threshold, e.stopped) for e in engines] == [(90, True), (80, False)]
+
+
+def test_an_unrelated_setting_does_not_restart_the_engine(engines, app, gui, accounts):
+    gui.click("Enabled", under=AUTO_SWITCH)
+    set_setting(accounts.backup_dir, "ui.theme", "light")
+    app.on_sync_tick(None)
+
+    assert [engine.stopped for engine in engines] == [False]
+
+
+def _engine_lines(engines):
+    return [(engine.settings.threshold, engine.stopped) for engine in engines]
+
+
+def _write_a_second_later(path, text):
+    """Two quick writes can get the same file time where its clock is coarse."""
+    path.write_text(text, encoding="utf-8")
+    written = path.stat().st_mtime_ns + 1_000_000_000
+    os.utime(path, ns=(written, written))
+
+
+def test_a_damaged_settings_file_leaves_the_engine_alone_until_it_reads_again(
+    engines, app, gui, accounts,
+):
+    set_setting(accounts.backup_dir, "autoswitch.threshold", "80")
+    gui.click("Enabled", under=AUTO_SWITCH)
+    app.on_sync_tick(None)
+    stored = settings_path(accounts.backup_dir)
+    whole = stored.read_text(encoding="utf-8")
+
+    _write_a_second_later(stored, whole[: len(whole) // 2])
+    app.on_sync_tick(None)
+    app.on_sync_tick(None)
+    assert _engine_lines(engines) == [(80, False)]
+
+    _write_a_second_later(stored, whole.replace("80", "70"))
+    app.on_sync_tick(None)
+    assert _engine_lines(engines) == [(80, True), (70, False)]
+
+
+def test_a_removed_settings_file_puts_the_engine_on_the_defaults(engines, app, gui, accounts):
+    set_setting(accounts.backup_dir, "autoswitch.threshold", "80")
+    gui.click("Enabled", under=AUTO_SWITCH)
+    app.on_sync_tick(None)
+
+    settings_path(accounts.backup_dir).unlink()
+    app.on_sync_tick(None)
+
+    assert _engine_lines(engines) == [(80, True), (90, False)]
+
+
+def test_a_line_set_while_auto_switch_is_off_starts_nothing(engines, app, accounts):
+    set_setting(accounts.backup_dir, "autoswitch.threshold", "80")
+    app.on_sync_tick(None)
+
+    assert engines == []

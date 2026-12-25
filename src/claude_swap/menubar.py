@@ -758,10 +758,12 @@ def run(switcher) -> int:
     )
 
     from claude_swap.autoswitch import AutoSwitchEngine
-    from claude_swap.settings import load_settings, set_setting
+    from claude_swap.settings import load_settings, set_setting, settings_readable
+    from claude_swap.settings import settings_path as core_settings_path_for
     from claude_swap.snapshot_source import SnapshotSource, require_shown_account
 
     settings_path = switcher.backup_dir / "menubar_settings.json"
+    core_settings_path = core_settings_path_for(switcher.backup_dir)
     log_path = switcher.backup_dir / "claude-swap.log"
 
     class MenuBarApp(rumps.App):
@@ -785,6 +787,7 @@ def run(switcher) -> int:
             # Auto-switch engine (the same one `cswap auto` runs), hosted in a
             # background thread while enabled.
             self._engine = None
+            self._core_settings_mtime: int | None = None
             self._engine_events: list = []
             self._codex_notes: list[str] = []
             self._event_lock = threading.Lock()
@@ -960,6 +963,7 @@ def run(switcher) -> int:
             self.refresh_async()
 
         def on_sync_tick(self, _timer):
+            self._follow_core_settings()
             if self._dirty:
                 self._dirty = False
                 self.rebuild_menu()
@@ -1027,6 +1031,23 @@ def run(switcher) -> int:
             if self._engine is not None:
                 self._stop_engine()
                 self._start_engine()
+
+        def _follow_core_settings(self):
+            """Restart the engine when ``cswap config`` changed its settings."""
+            if self._engine is None:
+                return
+            try:
+                mtime = core_settings_path.stat().st_mtime_ns
+            except OSError:
+                mtime = None
+            if mtime == self._core_settings_mtime:
+                return
+            if not settings_readable(self.switcher.backup_dir):
+                return  # keep the running settings; look again next tick
+            self._core_settings_mtime = mtime
+            if load_settings(self.switcher.backup_dir) != self._engine.settings:
+                self._restart_engine()
+                self._dirty = True
 
         def _on_engine_event(self, event):
             # Runs on the engine thread; must not raise. Queue for the main
