@@ -6903,7 +6903,8 @@ class ClaudeAccountSwitcher:
           poisoning). Preserved in a safety copy, never written into any
           slot: identity proves ownership, not generation freshness.
         - ``"foreign-synced"`` — resolved to another managed slot whose
-          stored backup already holds this exact lineage; nothing needs
+          stored backup already holds this exact lineage, or unresolved but
+          held by another slot's backup (``_classify_by_other_backups``); nothing needs
           preserving, nothing may be written.
         - ``"wiped"``          — an OAuth blob whose token fields are all
           empty: Claude Code's ``invalid_grant`` reaction empties
@@ -6958,7 +6959,9 @@ class ClaudeAccountSwitcher:
                 )
             ) is False:
                 return ("known-foreign", None)
-            return ("unresolved", None)
+            return self._classify_by_other_backups(
+                current_account, original_creds, data
+            )
         r_email = resolved.get("email") or ""
         r_org = resolved.get("organizationUuid") or ""
         r_uuid = (resolved.get("uuid") or "").strip()
@@ -7004,7 +7007,9 @@ class ClaudeAccountSwitcher:
             # any other oracle degradation, not preserve-and-skip.
             if r_email and resolved.get("organizationUuid") is not None:
                 return ("alien", None)
-            return ("unresolved", None)
+            return self._classify_by_other_backups(
+                current_account, original_creds, data
+            )
         # A cross-slot attribution must be uuid-positive: an email+org match
         # against a slot with no recorded uuid (add-token placeholder) is not
         # evidence enough to name that slot in user output — treat as alien.
@@ -7022,6 +7027,30 @@ class ClaudeAccountSwitcher:
         ):
             return ("foreign-synced", slot)
         return ("foreign", slot)
+
+    def _classify_by_other_backups(
+        self, current_account: str, live: str, data: dict
+    ) -> tuple[str, str | None]:
+        """``"foreign-synced"`` when another slot's backup holds this login,
+        else ``"unresolved"``.
+
+        A switch killed between its credential and config writes leaves exactly
+        that state, and an API key or setup-token has no profile to resolve.
+        """
+        fingerprint = oauth.credential_fingerprint(live)
+        access_fingerprint = oauth.access_token_fingerprint(live)
+        for num, account in data.get("accounts", {}).items():
+            if num == current_account:
+                continue
+            backup = self._read_account_credentials(num, account.get("email", ""))
+            if not backup:
+                continue
+            if oauth.credential_fingerprint(backup) == fingerprint or (
+                access_fingerprint is not None
+                and oauth.access_token_fingerprint(backup) == access_fingerprint
+            ):
+                return ("foreign-synced", num)
+        return ("unresolved", None)
 
     def _stash_live_credential(
         self,
