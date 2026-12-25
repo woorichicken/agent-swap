@@ -202,18 +202,27 @@ _IDE_SHORT_NAMES: dict[str, str] = {
 }
 
 
-def entrypoint_label(entrypoint: str) -> str:
+def entrypoint_label(entrypoint: object) -> str:
     """Return a human-readable label for a Claude Code entrypoint."""
+    if not isinstance(entrypoint, str):
+        return "unknown"
     return _ENTRYPOINT_LABELS.get(entrypoint, entrypoint)
 
 
-def ide_short_name(ide_name: str) -> str:
+def ide_short_name(ide_name: object) -> str:
     """Return a short display name for an IDE."""
+    if not isinstance(ide_name, str):
+        return "IDE"
     return _IDE_SHORT_NAMES.get(ide_name, ide_name)
 
 
-def abbreviate_path(path: str) -> str:
-    """Replace the user's home directory prefix with ~."""
+def abbreviate_path(path: object) -> str:
+    """Replace the user's home directory prefix with ~.
+
+    Claude's records are not ours: a path that is not text shows as unknown.
+    """
+    if not isinstance(path, str):
+        return "(unknown folder)"
     home = str(Path.home())
     if path.startswith(home):
         return "~" + path[len(home):]

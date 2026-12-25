@@ -6293,7 +6293,8 @@ class ClaudeAccountSwitcher:
                     counts["sessions"] += 1
                 for ide in ide_instances:
                     name = ide_short_name(ide.ide_name)
-                    for folder in ide.workspace_folders:
+                    folders = ide.workspace_folders
+                    for folder in folders if isinstance(folders, list) else []:
                         key = (name, abbreviate_path(folder))
                         counts = groups.setdefault(key, {"sessions": 0, "ide": 0})
                         counts["ide"] += 1
