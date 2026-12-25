@@ -1348,7 +1348,7 @@ Examples:
             slot.identity.key == live.key for slot in slots
         ):
             print(f"  current login {mask(live.email)} is not saved — run `aswap codex add`")
-    except codex_accounts.CodexAccountError as exc:
+    except (codex_accounts.CodexAccountError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 

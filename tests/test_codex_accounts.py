@@ -994,3 +994,34 @@ def test_an_empty_target_does_not_pick_the_login_without_email(
     assert exc.value.code == 1
     assert len(codex_accounts.list_slots()) == 2
     assert _live(codex_home) == _auth(*PERSONAL, "r1")
+
+
+def test_cli_add_from_a_folder_is_one_error_line(codex_home, tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "codex-new"
+    folder.mkdir()
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(monkeypatch, "add", "--from", str(folder))
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: ") and folder.name in err
+    assert codex_accounts.list_slots() == []
+
+
+@posix_modes
+@pytest.mark.parametrize("argv", [("list",), ("add",), ("auto",), ("remove", "2"), ("switch", "2")])
+def test_cli_reports_an_unreadable_auth_file_in_one_line(
+    codex_home, tmp_path, monkeypatch, capsys, argv,
+):
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(cli, "_running_codex_processes", lambda: [])
+    monkeypatch.setattr(codex_accounts, "read_slot_usage", lambda _slot, **_k: _usage(10))
+    (codex_home / "auth.json").chmod(0)
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(monkeypatch, *argv)
+
+    assert exc.value.code == 1
+    assert capsys.readouterr().err.startswith("Error: ")
+    assert len(codex_accounts.list_slots()) == 2
