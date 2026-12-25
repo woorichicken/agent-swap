@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
+import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from claude_swap import cli, codex_accounts
+from claude_swap.locking import FileLock
 
 
 def _jwt(claims: dict) -> str:
@@ -73,7 +78,7 @@ def test_add_saves_private_copy_and_updates_same_account_in_place(codex_home):
     slot, created = codex_accounts.add()
     assert created and slot.number == 1
     assert slot.identity.email == PERSONAL[0]
-    assert stat.S_IMODE(slot.path.stat().st_mode) == 0o600
+    assert sys.platform == "win32" or stat.S_IMODE(slot.path.stat().st_mode) == 0o600
 
     _set_live(codex_home, _auth(*PERSONAL, "r2"))
     again, created = codex_accounts.add()
@@ -106,7 +111,7 @@ def test_switch_captures_refreshed_tokens_before_installing_target(codex_home):
     assert _live(codex_home) == _auth(*PERSONAL, "r1")
     work_slot = codex_accounts.resolve(WORK[0])
     assert json.loads(work_slot.path.read_bytes())["tokens"]["refresh_token"] == "w2-refreshed"
-    assert stat.S_IMODE((codex_home / "auth.json").stat().st_mode) == 0o600
+    assert sys.platform == "win32" or stat.S_IMODE((codex_home / "auth.json").stat().st_mode) == 0o600
 
     codex_accounts.switch(WORK[0])
     assert json.loads(_live(codex_home))["tokens"]["refresh_token"] == "w2-refreshed"
@@ -266,22 +271,119 @@ def test_same_workspace_different_people_get_separate_slots(codex_home, tmp_path
     assert created and slot.number == 2
 
 
-def test_switch_reports_a_held_lock_instead_of_hanging(codex_home, tmp_path, monkeypatch):
-    import fcntl
-    import os
-
+def _refreshed_since_saved(codex_home: Path, tmp_path: Path) -> dict[str, bytes]:
+    """Two saved logins, the live one newer than its copy, so any switch writes both files."""
     _two_saved(codex_home, tmp_path)
+    _set_live(codex_home, _auth(*PERSONAL, "r2"))
+    return _logins(codex_home)
+
+
+def _logins(codex_home: Path) -> dict[str, bytes]:
+    saved = {slot.path.name: slot.path.read_bytes() for slot in codex_accounts.list_slots()}
+    return {"live": _live(codex_home), **saved}
+
+
+def test_switch_reports_a_held_lock_instead_of_hanging(codex_home, tmp_path, monkeypatch):
+    before = _refreshed_since_saved(codex_home, tmp_path)
     monkeypatch.setattr(codex_accounts, "LOCK_ATTEMPTS", 2)
     monkeypatch.setattr(codex_accounts, "LOCK_RETRY_SECONDS", 0)
-    holder = os.open(codex_home / "auth.json.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(holder, fcntl.LOCK_EX)
+    with FileLock(codex_home / "auth.json.lock"):
         with pytest.raises(codex_accounts.CodexAccountError, match="held by another process"):
             codex_accounts.switch(WORK[0])
-    finally:
-        fcntl.flock(holder, fcntl.LOCK_UN)
-        os.close(holder)
-    assert _live(codex_home) == _auth(*PERSONAL, "r1")
+    assert _logins(codex_home) == before
+
+
+def test_switch_is_refused_where_files_cannot_be_locked(codex_home, tmp_path, monkeypatch):
+    before = _refreshed_since_saved(codex_home, tmp_path)
+
+    def unsupported(*_args):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    if sys.platform == "win32":
+        import msvcrt
+        monkeypatch.setattr(msvcrt, "locking", unsupported)
+    else:
+        import fcntl
+        monkeypatch.setattr(fcntl, "flock", unsupported)
+
+    with pytest.raises(codex_accounts.CodexAccountError, match="cannot lock .*No locks available"):
+        codex_accounts.switch(WORK[0])
+
+    assert _logins(codex_home) == before
+
+
+def test_switch_holds_the_lock_while_it_writes(codex_home, tmp_path, monkeypatch):
+    _refreshed_since_saved(codex_home, tmp_path)
+    real_write = codex_accounts._write_private
+    free_during_write = []
+
+    def lock_is_free() -> bool:
+        other = FileLock(codex_home / "auth.json.lock")
+        acquired = other.acquire(timeout=0)
+        other.release()
+        return acquired
+
+    def write(path: Path, raw: bytes) -> None:
+        free_during_write.append((path.name, lock_is_free()))
+        real_write(path, raw)
+
+    monkeypatch.setattr(codex_accounts, "_write_private", write)
+
+    codex_accounts.switch(WORK[0])
+
+    assert free_during_write == [("1.json", False), ("auth.json", False)]
+    assert lock_is_free()
+
+
+_ON_WINDOWS = """
+import errno, os, sys, types
+from claude_swap import fsutil, paths
+
+locked, broken = set(), []
+
+def locking(fd, mode, _nbytes):
+    key = os.fstat(fd).st_ino
+    if broken:
+        raise OSError(errno.ENOLCK, "No locks available")
+    if mode == msvcrt.LK_UNLCK:
+        locked.remove(key)
+    elif key in locked:
+        raise PermissionError(errno.EACCES, "Permission denied")
+    else:
+        locked.add(key)
+
+msvcrt = types.ModuleType("msvcrt")
+msvcrt.LK_UNLCK, msvcrt.LK_NBLCK, msvcrt.locking = 0, 2, locking
+sys.modules["msvcrt"], sys.modules["fcntl"] = msvcrt, None
+sys.platform = "win32"
+
+from claude_swap import codex_accounts
+codex_accounts.LOCK_ATTEMPTS, codex_accounts.LOCK_RETRY_SECONDS = 2, 0
+with codex_accounts._auth_lock():
+    try:
+        with codex_accounts._auth_lock():
+            print("entered twice")
+    except codex_accounts.CodexAccountError as exc:
+        print("held by another process" in str(exc))
+with codex_accounts._auth_lock():
+    print("free again")
+broken.append(True)
+try:
+    with codex_accounts._auth_lock():
+        print("entered without a lock")
+except codex_accounts.CodexAccountError as exc:
+    print("cannot lock" in str(exc))
+"""
+
+
+def test_the_lock_works_where_fcntl_does_not_exist(tmp_path):
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+           "CODEX_HOME": str(tmp_path / "codex-home")}
+
+    done = subprocess.run([sys.executable, "-c", _ON_WINDOWS],
+                          capture_output=True, text=True, env=env, timeout=60)
+
+    assert done.stdout.splitlines() == ["True", "free again", "True"], done.stderr
 
 
 def test_menubar_rows_check_the_live_login(codex_home, tmp_path):
