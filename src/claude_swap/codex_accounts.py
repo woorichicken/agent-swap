@@ -328,11 +328,12 @@ def switch(target: str) -> CodexSlot:
 
 
 def remove(target: str) -> CodexSlot:
-    slot = resolve(target)
-    live = live_identity()
-    if live is not None and live.key == slot.identity.key:
-        raise CodexAccountError("that login is the live one; switch away before removing it")
-    slot.path.unlink()
+    with _auth_lock():
+        slot = resolve(target)
+        live = live_identity()
+        if live is not None and live.key == slot.identity.key:
+            raise CodexAccountError("that login is the live one; switch away before removing it")
+        slot.path.unlink()
     return slot
 
 

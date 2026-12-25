@@ -736,3 +736,22 @@ def test_capture_without_a_live_login_leaves_no_codex_home_behind(tmp_path, monk
 
     assert codex_accounts.capture_live() is None
     assert not missing.exists()
+
+
+def test_remove_keeps_the_login_a_switch_just_made_live(codex_home, tmp_path, monkeypatch):
+    _two_saved(codex_home, tmp_path)
+    switched = []
+
+    def user_switches():
+        try:
+            switched.append(codex_accounts.switch("2"))
+        except codex_accounts.CodexAccountError:
+            pass
+
+    rival = _rival_runs_after(monkeypatch, "live_identity", user_switches)
+    codex_accounts.remove("2")
+    rival.join()
+
+    live = codex_accounts.live_identity()
+    assert live is not None
+    assert live.key in {slot.identity.key for slot in codex_accounts.list_slots()}
