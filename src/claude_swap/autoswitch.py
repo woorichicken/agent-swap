@@ -1692,7 +1692,8 @@ class AutoSwitchEngine:
                     continue
                 # Dry-run stops at the decision: no token refresh, no
                 # quarantine writes — freshening is a mutation.
-                return self._perform(num, email, trigger, left_snapshot, owners.get(num))
+                return self._perform(
+                    num, email, trigger, left_snapshot, owners.get(num), current)
             status = self._freshen_target(num, email)
             if status == "identity-conflict":
                 # The slot's credential is alive but belongs to a different
@@ -1726,7 +1727,8 @@ class AutoSwitchEngine:
             if status == "skip-live-session":
                 held_by_session.append(num)
                 continue
-            return self._perform(num, email, trigger, left_snapshot, owners.get(num))
+            return self._perform(
+                num, email, trigger, left_snapshot, owners.get(num), current)
 
         if systemic or transient_failure:
             self._emit(
@@ -2571,6 +2573,7 @@ class AutoSwitchEngine:
         trigger: str,
         left: tuple[float | None, float],
         owner: tuple[str, str] | None,
+        leaving: str,
     ) -> TickOutcome:
         if self.dry_run:
             current = self.switcher.current_account_number()
@@ -2597,6 +2600,11 @@ class AutoSwitchEngine:
             state = self._read_state()
             if trigger in ("proactive", "consume-first", "priority") and self._in_cooldown(state):
                 self._emit(NoSwitchEvent(reason="cooldown"))
+                return TickOutcome.NO_ACTION
+            if self.switcher.current_account_number() != leaving:
+                self._emit(NoSwitchEvent(
+                    reason="already-active",
+                    detail=f"account {leaving} is no longer the one in use"))
                 return TickOutcome.NO_ACTION
             outdated = self._outdated_decision(number, owner)
             if outdated:

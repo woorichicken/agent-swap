@@ -7676,6 +7676,15 @@ class TestTheUserActsDuringATick:
         assert harness.active_number() == 1
         assert self._reasons(harness) == ["no-viable-target"]
 
+    def test_an_account_the_user_just_picked_is_not_undone(self, harness, monkeypatch):
+        outcome = self._tick_while(
+            harness, monkeypatch,
+            lambda: harness.switcher.switch_to("2", json_output=True))
+
+        assert outcome is TickOutcome.NO_ACTION
+        assert harness.active_number() == 2
+        assert self._reasons(harness) == ["already-active"]
+
     def test_a_number_that_changed_hands_is_not_switched_to(self, harness, monkeypatch):
         outcome = self._tick_while(
             harness, monkeypatch, lambda: harness.switcher.swap_accounts("2", "3"))
