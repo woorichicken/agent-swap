@@ -1166,6 +1166,24 @@ class ClaudeAccountSwitcher:
             )
         return creds
 
+    def _adopt_session_credential_or_abort(self, num: str, record: dict) -> None:
+        """Bring a slot's backup up to its session profile before relocating it.
+
+        Relocation rewrites the backup under the new slot key, which drops the
+        profile's own copy. The caller holds ``self.lock_file``.
+        """
+        email = record.get("email", "")
+        org_uuid = record.get("organizationUuid", "") or ""
+        adopted = self._adopt_session_credential_locked(num, email, org_uuid)
+        if adopted is None and self._session_profile_ahead(num, email, org_uuid):
+            raise ConfigError(
+                f"Account-{num} ({email}) has a session profile whose "
+                "credential has rotated past the stored backup, and it could "
+                "not be adopted into the backup; no slot was moved. Re-login "
+                f"inside the profile ('cswap run {num}', then /login), then "
+                "retry."
+            )
+
     def _swap_accounts_locked(self, first: str, second: str) -> tuple[str, str]:
         """Body of :meth:`swap_accounts`; the caller holds ``self.lock_file``.
 
@@ -1201,6 +1219,8 @@ class ClaudeAccountSwitcher:
         # under a running process.
         self._ensure_no_live_session(num_a, email_a, "--swap-accounts")
         self._ensure_no_live_session(num_b, email_b, "--swap-accounts")
+        self._adopt_session_credential_or_abort(num_a, record_a)
+        self._adopt_session_credential_or_abort(num_b, record_b)
 
         # Read both slots' backup material up front so a read failure aborts
         # before anything has been moved. Missing material reads as "" (an
@@ -1652,6 +1672,7 @@ class ClaudeAccountSwitcher:
         # Relocating backups/session under a live session-mode claude would
         # pull state out from under a running process.
         self._ensure_no_live_session(num_src, email, "--move-account")
+        self._adopt_session_credential_or_abort(num_src, record)
 
         # Read backup material up front so a read failure aborts before any
         # move. Missing material reads as "" (api-key or never-backed-up
@@ -3243,18 +3264,27 @@ class ClaudeAccountSwitcher:
           Checked after the generation test, so a profile provably on the
           backup's generation still answers False with its identity gone.
         """
+        with FileLock(self.lock_file):
+            return self._adopt_session_credential_locked(
+                account_num, email, org_uuid
+            )
+
+    def _adopt_session_credential_locked(
+        self, account_num: str, email: str, org_uuid: str
+    ) -> bool | None:
+        """Body of :meth:`_adopt_session_credential`; the caller holds
+        ``self.lock_file``."""
         from claude_swap.session import profile_is_quiescent, read_session_identity
 
         session_dir = self._session_dir(account_num, email)
-        with FileLock(self.lock_file):
-            if not profile_is_quiescent(session_dir):
-                return None
-            profile = self._session_profile_ahead(account_num, email, org_uuid)
-            if profile is None:
-                return False
-            if read_session_identity(session_dir) is None:
-                return None
-            self._store._write_account_credentials(account_num, email, profile)
+        if not profile_is_quiescent(session_dir):
+            return None
+        profile = self._session_profile_ahead(account_num, email, org_uuid)
+        if profile is None:
+            return False
+        if read_session_identity(session_dir) is None:
+            return None
+        self._store._write_account_credentials(account_num, email, profile)
         self._logger.info(
             f"Adopted account {account_num}'s session profile credential "
             "into its backup"
