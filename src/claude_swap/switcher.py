@@ -3301,8 +3301,8 @@ class ClaudeAccountSwitcher:
         /login re-pointed at another account (a different family, not a
         newer generation of this one); a profile flagged stale (the backup
         moved under it while it was live, and cswap has already decided it
-        re-bootstraps); and anything unreadable, because a read error is not
-        evidence of drift. An unreadable identity file is the one exception:
+        re-bootstraps) or one whose tokens Claude Code emptied; and anything
+        unreadable, because a read error is not evidence of drift. An unreadable identity file is the one exception:
         like ``session_identity_drifted`` it reads as "not drift" here, so
         the switch guard stays on its safe side; the adopting write, which
         needs positive evidence, checks the identity itself.
@@ -3317,7 +3317,11 @@ class ClaudeAccountSwitcher:
         if is_session_stale(session_dir):
             return None
         profile = read_session_credentials(session_dir)
-        if not profile or session_identity_drifted(session_dir, email, org_uuid):
+        if (
+            not profile
+            or holds_no_login(profile)
+            or session_identity_drifted(session_dir, email, org_uuid)
+        ):
             return None
         backup, unreadable = self._read_account_credentials_ex(account_num, email)
         if unreadable:
