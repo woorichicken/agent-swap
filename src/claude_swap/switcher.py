@@ -1006,7 +1006,16 @@ class ClaudeAccountSwitcher:
         """
         from claude_swap.mappings import MappingStore
 
-        pruned = MappingStore(self.backup_dir).prune_account(email, org_uuid or "")
+        try:
+            pruned = MappingStore(self.backup_dir).prune_account(email, org_uuid or "")
+        except LockError:
+            # The account is already gone; failing now would say it is not.
+            warning(
+                f"Could not clean up the directory mappings of {email}: another "
+                "command is using them. `cswap map` lists any left behind as "
+                "(account removed); remove each with: cswap unmap <PATH>"
+            )
+            return
         if pruned:
             print(dimmed(f"Removed {pruned} directory mapping(s) for this account"))
 
