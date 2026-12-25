@@ -731,6 +731,50 @@ def test_menubar_rows_stay_when_the_lock_file_cannot_be_created(codex_home, tmp_
         codex_home.chmod(0o700)
 
 
+@pytest.fixture
+def no_flock(monkeypatch):
+    """A home on a file system without file locks, such as some network mounts."""
+    import errno
+
+    def unsupported(_fd):
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    def install():
+        monkeypatch.setattr(codex_accounts, "_try_lock", unsupported)
+
+    return install
+
+
+def test_saved_logins_still_show_without_file_locks(
+    codex_home, tmp_path, monkeypatch, capsys, no_flock,
+):
+    from claude_swap.menubar import codex_account_rows
+
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(codex_accounts, "read_slot_usage", lambda _slot, **_k: _usage(10))
+    no_flock()
+
+    assert len(codex_account_rows()) == 2
+    _run_cli(monkeypatch, "list")
+    assert "2: me***@company.dev" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [("add",), ("remove", "2"), ("switch", "2")])
+def test_changes_are_refused_in_one_line_without_file_locks(
+    codex_home, tmp_path, monkeypatch, capsys, no_flock, argv,
+):
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(cli, "_running_codex_processes", lambda: [])
+    no_flock()
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(monkeypatch, *argv)
+
+    assert exc.value.code == 1
+    assert capsys.readouterr().err.startswith("Error: cannot lock ")
+    assert len(codex_accounts.list_slots()) == 2
+
+
 def test_capture_without_a_live_login_leaves_no_codex_home_behind(tmp_path, monkeypatch):
     missing = tmp_path / "no-codex"
     monkeypatch.setenv("CODEX_HOME", str(missing))

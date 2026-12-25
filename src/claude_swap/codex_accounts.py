@@ -171,7 +171,7 @@ def _auth_lock(*, wait: bool = True) -> Iterator[None]:
                     ) from None
                 time.sleep(LOCK_RETRY_SECONDS)
             except OSError as exc:
-                raise CodexAccountError(f"cannot lock {lock_path}: {exc.strerror}") from exc
+                raise CodexAuthLockError(f"cannot lock {lock_path}: {exc.strerror}") from exc
         try:
             yield
         finally:
