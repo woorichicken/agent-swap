@@ -85,6 +85,12 @@ class TestMoveAccount:
             def __exit__(self, *exc):
                 return False
 
+            def acquire(self, timeout=None):
+                return True
+
+            def release(self):
+                pass
+
         monkeypatch.setattr("claude_swap.switcher.FileLock", SpyLock)
         switcher.move_account("2", "5")
 
@@ -120,6 +126,12 @@ class TestMoveAccount:
 
             def __exit__(self, *exc):
                 return False
+
+            def acquire(self, timeout=None):
+                return True
+
+            def release(self):
+                pass
 
         monkeypatch.setattr("claude_swap.switcher.FileLock", SpyLock)
         num_src, num_target, swapped = switcher.move_account("1", "2")

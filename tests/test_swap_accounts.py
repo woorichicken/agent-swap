@@ -524,6 +524,12 @@ class TestSwapAccounts:
             def __exit__(self, *exc):
                 return False
 
+            def acquire(self, timeout=None):
+                return True
+
+            def release(self):
+                pass
+
         monkeypatch.setattr("claude_swap.switcher.FileLock", SpyLock)
         switcher.swap_accounts("1", "2")
 

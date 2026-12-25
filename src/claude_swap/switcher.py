@@ -12,6 +12,8 @@ import threading
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from claude_swap import agent_usage, macos_keychain
@@ -1216,6 +1218,20 @@ class ClaudeAccountSwitcher:
         if not record_b:
             raise AccountNotFoundError(f"Account-{num_b} does not exist")
 
+        with self._no_refresh_in_flight(num_a, num_b):
+            return self._exchange_slots(data, num_a, num_b)
+
+    def _store_pending_refresh(self, num: str, email: str) -> None:
+        """Adopt a refreshed login still parked under this slot's number."""
+        self._adopt_stashed_successor(
+            num, email, self._read_backup_or_abort(num, email)
+        )
+
+    def _exchange_slots(
+        self, data: dict, num_a: str, num_b: str
+    ) -> tuple[str, str]:
+        """Swap two existing slots; the caller holds every lock involved."""
+        record_a, record_b = data["accounts"][num_a], data["accounts"][num_b]
         email_a = record_a.get("email", "")
         email_b = record_b.get("email", "")
 
@@ -1226,6 +1242,9 @@ class ClaudeAccountSwitcher:
         self._ensure_no_live_session(num_b, email_b, "--swap-accounts")
         self._adopt_session_credential_or_abort(num_a, record_a)
         self._adopt_session_credential_or_abort(num_b, record_b)
+
+        self._store_pending_refresh(num_a, email_a)
+        self._store_pending_refresh(num_b, email_b)
 
         # Read both slots' backup material up front so a read failure aborts
         # before anything has been moved. Missing material reads as "" (an
@@ -1647,8 +1666,38 @@ class ClaudeAccountSwitcher:
                 self._swap_accounts_locked(num_src, target)
                 return num_src, target, True
 
-            self._relocate_locked(num_src, target)
+            with self._no_refresh_in_flight(num_src, target):
+                self._relocate_locked(num_src, target)
             return num_src, target, False
+
+    @contextmanager
+    def _no_refresh_in_flight(self, *nums: str, wait: float = 0.0) -> Iterator[None]:
+        """Hold the slots' consume locks while their logins move.
+
+        A refresh takes its consume lock BEFORE ``self.lock_file``: a caller
+        already holding ``self.lock_file`` must leave ``wait`` at 0.
+        """
+        held: list[FileLock] = []
+        try:
+            for num in nums:
+                lock = FileLock(self.credentials_dir / f".consume-{num}.lock")
+                try:
+                    free = lock.acquire(timeout=wait)
+                except OSError as error:
+                    raise ConfigError(
+                        f"{self.credentials_dir} could not be read or written; "
+                        "no slot was moved"
+                    ) from error
+                if not free:
+                    raise LockError(
+                        f"Account-{num}'s login is being refreshed right now; "
+                        "nothing was changed. Retry in a few seconds."
+                    )
+                held.append(lock)
+            yield
+        finally:
+            for lock in held:
+                lock.release()
 
     def _relocate_locked(self, num_src: str, target: str) -> None:
         """Move one account from ``num_src`` to the empty slot ``target``.
@@ -1678,6 +1727,8 @@ class ClaudeAccountSwitcher:
         # pull state out from under a running process.
         self._ensure_no_live_session(num_src, email, "--move-account")
         self._adopt_session_credential_or_abort(num_src, record)
+
+        self._store_pending_refresh(num_src, email)
 
         # Read backup material up front so a read failure aborts before any
         # move. Missing material reads as "" (api-key or never-backed-up
