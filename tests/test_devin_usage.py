@@ -475,6 +475,10 @@ def test_only_the_refresh_now_click_skips_the_devin_wait(menu_app, monkeypatch):
     menu_app._make_toggle_agent("devin")(None)
     menu_app._refresh_other_agents(True)
     assert calls[-1]["include_devin"] is False
+    assert calls[-1]["include_antigravity"] is True
+    menu_app._make_toggle_agent("antigravity")(None)
+    menu_app._refresh_other_agents(True)
+    assert calls[-1]["include_antigravity"] is False
 
 
 # conftest replaces read_other_agents for every test; keep the real one from import time.

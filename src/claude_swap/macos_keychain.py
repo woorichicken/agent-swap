@@ -66,6 +66,10 @@ class KeychainError(Exception):
     """A ``security`` invocation failed for a reason other than "not found"."""
 
 
+class KeychainTimeout(KeychainError):
+    """``security`` gave no answer in time, e.g. behind an unlock dialog."""
+
+
 # The exceptions a Keychain operation may raise that callers should treat as
 # "Keychain unusable" (→ fall back to file storage) rather than a programming
 # bug: a wrapper failure (KeychainError, incl. a converted timeout), a raw
@@ -121,7 +125,7 @@ def get_password(service: str, account: str) -> str | None:
             timeout=_TIMEOUT,
         )
     except subprocess.TimeoutExpired as e:
-        raise KeychainError(
+        raise KeychainTimeout(
             f"security find-generic-password timed out after {_TIMEOUT}s"
         ) from e
     if result.returncode == 0:
@@ -194,7 +198,7 @@ def set_password(service: str, account: str, password: str) -> None:
                 timeout=_TIMEOUT,
             )
     except subprocess.TimeoutExpired as e:
-        raise KeychainError(
+        raise KeychainTimeout(
             f"security add-generic-password timed out after {_TIMEOUT}s"
         ) from e
     if result.returncode != 0:
@@ -217,7 +221,7 @@ def delete_password(service: str, account: str) -> None:
             timeout=_TIMEOUT,
         )
     except subprocess.TimeoutExpired as e:
-        raise KeychainError(
+        raise KeychainTimeout(
             f"security delete-generic-password timed out after {_TIMEOUT}s"
         ) from e
     if result.returncode in (0, _NOT_FOUND_RC):

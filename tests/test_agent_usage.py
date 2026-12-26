@@ -621,8 +621,9 @@ time.sleep(60)
 """
     executable("agy", script)
     now = 1_795_140_000.0
-    reading = agent_usage.read_antigravity_usage(timeout=10.0, now=now)
+    reading = agent_usage.read_antigravity_usage(now=now)
     assert reading is not None
+    assert reading["reason"] is None
     assert reading["plan"] == "Google AI Pro"
     assert reading["account"] == "ali***"
     assert reading["quota"]["groups"][0]["fiveHour"]["usedPercent"] == 5.88
@@ -649,6 +650,84 @@ time.sleep(60)
     monkeypatch.setattr(agent_usage, "_probe_antigravity_quota", fail_probe)
     cached_reading = agent_usage.read_antigravity_usage(now=now + 300)
     assert cached_reading["quota"]["groups"][0]["fiveHour"]["usedPercent"] == 5.88
+
+
+_AGY_RULE = "─" * 32
+_AGY_PROMPT = (
+    "Welcome to the Antigravity CLI. You are currently not signed in.\n"
+    f"{_AGY_RULE}\n>\n{_AGY_RULE}\n? for shortcuts\n"
+)
+_AGY_LOGIN_MENU = (
+    "Welcome to the Antigravity CLI. You are currently not signed in.\n"
+    "Select login method:\n> 1. Continue with Google\n  2. Use enterprise SSO\n"
+    "↑/↓ Navigate · enter Select\n"
+)
+_AGY_TRUST_MENU = (
+    "Do you trust the contents of this project?\n"
+    "> Yes, I trust this folder\n  No, exit\n↑/↓ Navigate · enter Confirm\n"
+)
+
+
+def _agy_key_logger(keys_file: Path, first: str, after_slash: str | None = None) -> str:
+    """A fake agy that shows ``first`` and records every key it is sent."""
+    return f"""
+import pathlib, sys, tty
+tty.setraw(0)
+def show(text):
+    sys.stdout.write('\\x1b[2J\\x1b[H' + text.replace('\\n', '\\r\\n'))
+    sys.stdout.flush()
+show({first!r})
+keys = ''
+while True:
+    ch = sys.stdin.read(1)
+    if not ch:
+        break
+    keys += ch
+    pathlib.Path({str(keys_file)!r}).write_text(repr(keys))
+    if ch == '\\r':
+        break
+    if ch == '/' and {after_slash!r}:
+        show({after_slash!r})
+"""
+
+
+@pytest.mark.parametrize("menu, reason", [
+    (_AGY_LOGIN_MENU, "not signed in"),
+    (_AGY_TRUST_MENU, "no prompt"),
+])
+def test_agy_probe_types_nothing_into_a_question(executable, tmp_path, menu, reason):
+    pytest.importorskip("pyte")
+    keys_file = tmp_path / "keys"
+    binary = executable("agy", _agy_key_logger(keys_file, menu))
+    assert agent_usage._probe_antigravity_quota(str(binary), timeout=20.0) == (None, reason)
+    assert not keys_file.exists()
+
+
+def test_agy_probe_does_not_press_enter_once_a_login_menu_replaced_the_prompt(executable, tmp_path):
+    pytest.importorskip("pyte")
+    keys_file = tmp_path / "keys"
+    binary = executable("agy", _agy_key_logger(keys_file, _AGY_PROMPT, after_slash=_AGY_LOGIN_MENU))
+    assert agent_usage._probe_antigravity_quota(str(binary), timeout=20.0) == (None, "not signed in")
+    assert "/usage" in keys_file.read_text()
+    assert "\\r" not in keys_file.read_text()
+
+
+def test_agy_probe_presses_enter_at_a_prompt_that_still_shows_the_welcome_line(executable, tmp_path):
+    pytest.importorskip("pyte")
+    keys_file = tmp_path / "keys"
+    binary = executable("agy", _agy_key_logger(keys_file, _AGY_PROMPT))
+    agent_usage._probe_antigravity_quota(str(binary), timeout=20.0)
+    assert keys_file.read_text().endswith("/usage\\r'")
+
+
+def test_hidden_antigravity_is_not_opened(executable, tmp_path, monkeypatch):
+    opened = tmp_path / "opened"
+    executable("agy", f"import pathlib; pathlib.Path({str(opened)!r}).touch()")
+    home = _agy_home(tmp_path, monkeypatch)
+    (home / "cli.log").write_text("authenticated successfully as alice@example.com\n", encoding="utf-8")
+    monkeypatch.setenv("ASWAP_AGY_CACHE", str(tmp_path / "agy-cache.json"))
+    assert "antigravity" not in read_other_agents(include_antigravity=False)
+    assert not opened.exists()
 
 
 def test_agy_cache_invalidates_on_ttl_and_account_change(executable, tmp_path, monkeypatch):

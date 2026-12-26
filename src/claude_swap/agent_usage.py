@@ -647,21 +647,34 @@ def _probe_antigravity_quota(
                     return bool(stop_when and stop_when()), True
                 stream.feed(chunk)
 
+        def at_prompt() -> bool:
+            lines = display_text().splitlines()
+            return any(
+                above.startswith("────────") and line.lstrip().startswith(">")
+                for above, line in zip(lines, lines[1:])
+            )
+
         def has_prompt() -> bool:
-            txt = display_text()
-            return ("────────" in txt and ">" in txt) or "Models & Quota" in txt
+            return at_prompt() or "Models & Quota" in display_text()
 
         def needs_login() -> bool:
+            # agy 1.6.4 keeps "You are currently not signed in" on the screen after
+            # it signs in, so that line does not tell the login menu apart.
             low = display_text().lower()
-            return "sign in to" in low or "authentication required" in low
+            return any(
+                marker in low
+                for marker in ("select login method", "sign in to", "authentication required")
+            )
 
-        _, eof = pump(min(12.0, max(0.2, timeout * 0.3)), lambda: has_prompt() or needs_login())
+        ready, eof = pump(min(12.0, max(0.2, timeout * 0.3)), lambda: has_prompt() or needs_login())
         if needs_login():
             return None, "not signed in"
         if eof and "Models & Quota" not in display_text():
             return None, "exited before prompt"
         if time.monotonic() >= deadline:
             return None, "timed out"
+        if not ready:
+            return None, "no prompt"
 
         if "Models & Quota" not in display_text():
             pump(min(0.8, max(0.05, timeout * 0.05)))
@@ -673,6 +686,11 @@ def _probe_antigravity_quota(
                 os.write(master_fd, ch.encode("ascii"))
                 pump(min(0.1, max(0.01, timeout * 0.01)))
             pump(min(0.8, max(0.05, timeout * 0.05)))
+            # Enter on agy's login menu starts a Google sign-in in the browser.
+            if needs_login():
+                return None, "not signed in"
+            if not at_prompt():
+                return None, "no prompt"
             os.write(master_fd, b"\r")
 
         def quota_visible() -> bool:
@@ -1030,6 +1048,7 @@ def read_other_agents(
     *,
     agy_max_age: float = AGY_CACHE_TTL_SECONDS,
     allow_agy_probe: bool = True,
+    include_antigravity: bool = True,
     include_devin: bool = True,
     force_devin: bool = False,
 ) -> dict:
@@ -1047,11 +1066,11 @@ def read_other_agents(
         agy_query = executor.submit(
             safely_read,
             lambda: read_antigravity_usage(max_age=agy_max_age, allow_probe=allow_agy_probe),
-        )
+        ) if include_antigravity else None
         byteplus_query = executor.submit(safely_read, read_byteplus_usage)
         agents = {"codex": codex_query.result()}
         muse = muse_query.result()
-        antigravity = agy_query.result()
+        antigravity = agy_query.result() if agy_query is not None else None
         byteplus = byteplus_query.result()
     if muse is not None:
         agents["muse"] = muse

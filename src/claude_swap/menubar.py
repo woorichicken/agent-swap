@@ -277,7 +277,7 @@ class MenuBarSettings:
     codex_auto_switch_enabled: bool = False
     show_codex: bool = True  # Codex usage row in the menu
     show_muse: bool = True  # Muse usage row in the menu
-    show_antigravity: bool = True  # Antigravity status row in the menu
+    show_antigravity: bool = True  # Antigravity status row in the menu; off also stops opening agy
     show_byteplus: bool = True  # BytePlus Coding Plan usage row in the menu
     show_devin: bool = True  # Devin usage row in the menu; off also stops opening devin
 
@@ -901,6 +901,7 @@ def run(switcher) -> int:
                 updated = read_other_agents(
                     agy_max_age=ANTIGRAVITY_INTERVAL,
                     allow_agy_probe=allow_agy_probe,
+                    include_antigravity=self.settings.show_antigravity,
                     include_devin=self.settings.show_devin,
                     force_devin=self._take_force_devin(),
                 )

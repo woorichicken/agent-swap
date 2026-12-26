@@ -21,6 +21,7 @@ import base64
 import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -140,6 +141,12 @@ _ACTIVE_READ_RETRY_DELAY = 0.3  # seconds between attempts
 # short enough that a transient `security` timeout self-heals within a minute
 # instead of disabling the Keychain for the whole process lifetime.
 KEYCHAIN_RECHECK_COOLDOWN_S = 60.0
+
+# securityd (100 threads) was seen to keep requests whose ``security`` client had
+# given up. Retrying every minute behind an unanswered unlock dialog can use them
+# up, and then every Keychain user on the Mac hangs. So the cooldown doubles with
+# each unanswered re-probe, up to this long.
+KEYCHAIN_RECHECK_COOLDOWN_MAX_S = 1800.0
 
 # Display/eligibility reads of per-account BACKUP credentials may be served
 # from a short-lived per-slot cache (`_kc_read_backup(cached=True)`): a
@@ -368,6 +375,7 @@ class CredentialStore:
         # re-probe the Keychain (see KEYCHAIN_RECHECK_COOLDOWN_S). 0.0 = no
         # pending re-probe (never failed, or forced to file mode deliberately).
         self._keychain_disabled_until: float = 0.0
+        self._keychain_unanswered_probes: int = 0
         # Whether file mode was CHOSEN by us (a write fell back and we
         # deleted the Keychain item) rather than forced by a failed read. Both
         # stick, but only the failure means the file may be behind Claude
@@ -410,6 +418,25 @@ class CredentialStore:
         # KeychainBackedOff): one line per cooldown, not one per skipped read.
         self._backoff_announced_until: float = 0.0
 
+    def _start_keychain_cooldown(self, error: Exception) -> None:
+        # Monotonic so a wall-clock jump can't expire the cooldown early/late.
+        now = time.monotonic()
+        if now < self._keychain_disabled_until:  # same burst as the last failure
+            self._keychain_disabled_until = max(
+                self._keychain_disabled_until, now + KEYCHAIN_RECHECK_COOLDOWN_S
+            )
+            return
+        unanswered = isinstance(
+            error, (macos_keychain.KeychainTimeout, subprocess.TimeoutExpired)
+        )
+        doublings = min(self._keychain_unanswered_probes, 10) if unanswered else 0
+        self._keychain_unanswered_probes = (
+            self._keychain_unanswered_probes + 1 if unanswered else 0
+        )
+        self._keychain_disabled_until = now + min(
+            KEYCHAIN_RECHECK_COOLDOWN_S * 2**doublings, KEYCHAIN_RECHECK_COOLDOWN_MAX_S
+        )
+
     def _kc_call(self, fn, *args):
         """Run a ``macos_keychain`` wrapper call, learning Keychain usability.
 
@@ -426,7 +453,7 @@ class CredentialStore:
         """
         try:
             result = fn(*args)
-        except macos_keychain.KEYCHAIN_ERRORS:
+        except macos_keychain.KEYCHAIN_ERRORS as error:
             # A Keychain op FAILED. Recorded separately from the capability
             # cache because that cache is a routing decision others overwrite —
             # `_pin_file_mode` clears it deliberately — while this is an
@@ -434,10 +461,7 @@ class CredentialStore:
             # choice. See `_keychain_unreadable`.
             self._keychain_op_failed = True
             self._keychain_usable_cache = False
-            # Monotonic so a wall-clock jump can't expire the cooldown early/late.
-            self._keychain_disabled_until = (
-                time.monotonic() + KEYCHAIN_RECHECK_COOLDOWN_S
-            )
+            self._start_keychain_cooldown(error)
             raise
         # A SUCCESS is an observation too, and it is the newer one. Recording
         # only failures made `_keychain_op_failed` monotone, and the cooldown
@@ -454,6 +478,7 @@ class CredentialStore:
         # sticky), this is a FACT about whether the Keychain answers. A call
         # that just returned is proof it does.
         self._keychain_op_failed = False
+        self._keychain_unanswered_probes = 0
         if self._keychain_usable_cache is None:
             self._keychain_usable_cache = True
         return result

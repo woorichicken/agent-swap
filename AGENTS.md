@@ -26,6 +26,15 @@ Before proposing a new mechanism for another agent (Codex, BytePlus, ...), read 
 - `devin` 3000.18.2 sends the names and descriptions in `~/.agents/skills` to its server even with every import setting off (measured 2026-12-24). Always open it with the separate home from `_prepare_home`.
 - Type only after devin's own prompt is on the screen. Enter on a login or update question would answer it.
 
+## Antigravity usage
+
+- The menu bar opens `agy` every 10 minutes to read `/usage`. Type and press Enter only while the input line between the two rules is on the screen: Enter on the login menu picks "Continue with Google" and opens the browser. A signed-in Mac can get that menu too, when it wakes without a network.
+- `agy` 1.6.4 leaves "You are currently not signed in" on the screen after it signs in, so that text does not mean a login is needed.
+
+## Keychain timeouts
+
+- `securityd` keeps a request after its `security` client is killed, and it has 100 threads. Unanswered reads therefore wait longer each time (`KEYCHAIN_RECHECK_COOLDOWN_MAX_S`). A fixed one-minute retry is the likely cause of a hang on 2026-12-25 that stopped every other Keychain user on that Mac.
+
 ## Tests
 
 - `tests/conftest.py` guards the real stores with an audit hook. To reach the real home inside a test, use `conftest._HOME_AT_FREEZE_TIME`; `_REAL_PATH_HOME()` in `tests/test_real_store_guard.py` resolves to the isolated test home.
