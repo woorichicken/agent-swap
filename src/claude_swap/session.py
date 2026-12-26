@@ -104,13 +104,17 @@ STALE_MARKER = ".cswap-stale-credentials"
 MCP_KEY = "mcpServers"
 
 # Adoption marker: this profile's mcpServers is (or was) cswap-mirrored. Gates
-# both the one-time migration stash and --no-share's removal of the key, so
-# pre-feature session-local definitions are never silently destroyed.
+# the one-time migration stash, so pre-feature session-local definitions are
+# never silently destroyed.
 MCP_MIRROR_MARKER = ".cswap-mcp-mirror-v1"
 
 # One-time migration stash: session-local MCP definitions displaced by the
 # first mirror land here (write-once) instead of vanishing.
 MCP_DISPLACED_STASH = ".cswap-mcp-displaced.json"
+
+# The servers the mirror put in this profile, as name -> digest of the
+# definition (definitions can hold tokens). --no-share removes only these.
+MCP_COPIED_RECORD = ".cswap-mcp-copied.json"
 
 # Profile history files whose name is taken in ~/.claude by other content.
 HISTORY_DISPLACED_DIR = ".cswap-history-displaced"
@@ -1105,8 +1109,8 @@ class SessionManager:
         """Mirror shared items from ~/.claude into the profile (or undo it).
 
         ``share`` governs SHARED_ITEMS (customizations) and the mcpServers
-        mirror (see ``_sync_mcp_servers`` — its --no-share removal is gated
-        on the adoption marker); ``share_history`` governs HISTORY_ITEMS
+        mirror (see ``_sync_mcp_servers`` — its --no-share removal is limited
+        to the servers it copied); ``share_history`` governs HISTORY_ITEMS
         (conversation history) — independent concerns, so ``--no-share
         --share-history`` gives a bare profile with unified history.
         Idempotent; runs on every launch. Deliberately sources from the
@@ -1235,11 +1239,12 @@ class SessionManager:
         Nothing ever flows back into the default config, and per-project
         (``projects[…].mcpServers``) entries are untouched on both sides.
 
-        ``share=False`` removes the mirrored key — but only from profiles
-        that have adopted mirroring (MCP_MIRROR_MARKER), so ``--no-share``
-        can never destroy pre-feature session-local definitions. The first
-        mirror on an unadopted profile stashes any definitions it would
-        displace into MCP_DISPLACED_STASH (write-once) before resetting.
+        ``share=False`` removes the servers the mirror copied, as listed in
+        MCP_COPIED_RECORD, and keeps every other one, including a copied one
+        the user has since changed. Without a usable record (a profile last
+        mirrored by an older version) nothing is removed. The first mirror on
+        an unadopted profile stashes any definitions it would displace into
+        MCP_DISPLACED_STASH (write-once) before resetting.
 
         Fail-open throughout: an unreadable or malformed file on either side,
         a symlinked target, or a contended lock leaves the profile untouched
@@ -1250,15 +1255,14 @@ class SessionManager:
         """
         config_path = session_dir / ".claude.json"
         marker = session_dir / MCP_MIRROR_MARKER
+        record = session_dir / MCP_COPIED_RECORD
 
         if share:
             source = self._read_mcp_source()
             if source is None:
                 return
-        elif marker.exists():
-            source = {}  # remove what we mirrored; restored on a share run
-        else:
-            return  # never adopted: --no-share must not touch local data
+        elif not self._read_copied_mcp(record):
+            return  # nothing here is known to be ours
 
         # Type-check before reading: reading a FIFO would hang the launch,
         # and a symlinked target must never be written through or replaced.
@@ -1280,7 +1284,12 @@ class SessionManager:
                 "an object."
             )
             return
-        if target == source and (not share or marker.exists()):
+        if (
+            share
+            and target == source
+            and marker.exists()
+            and self._read_copied_mcp(record) == self._mcp_digests(source)
+        ):
             return
 
         # The same lock a claude running in this profile takes for its own
@@ -1295,6 +1304,9 @@ class SessionManager:
                     source = self._read_mcp_source()
                     if source is None:
                         return
+                    copied = self._mcp_digests(source)
+                else:
+                    copied = self._read_copied_mcp(record) or {}
                 if config_path.is_symlink() or not config_path.is_file():
                     return
                 existing = self._load_json_object(config_path)
@@ -1303,9 +1315,17 @@ class SessionManager:
                 target = existing.get(MCP_KEY, {})
                 if not isinstance(target, dict):
                     return
+                if not share:
+                    source = {
+                        name: value
+                        for name, value in target.items()
+                        if copied.get(name) != self._mcp_digest(value)
+                    }
+                    copied = {}
                 if target == source:
                     if share:
                         self._ensure_mcp_marker(marker)
+                    self._write_copied_mcp(record, copied)
                     return
                 if share and not marker.exists():
                     displaced = {
@@ -1332,6 +1352,7 @@ class SessionManager:
                     # whose marker fails to land simply retries next launch,
                     # by then already in sync so nothing can be mis-stashed.
                     self._ensure_mcp_marker(marker)
+                self._write_copied_mcp(record, copied)
         except (ClaudeCodeLockTimeout, OSError) as e:
             # OSError covers lock-machinery failures (mkdir on a read-only
             # or full filesystem); everything inside handles its own.
@@ -1364,6 +1385,33 @@ class SessionManager:
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) else None
+
+    @staticmethod
+    def _mcp_digest(definition: object) -> str:
+        text = json.dumps(definition, sort_keys=True)
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _mcp_digests(servers: dict) -> dict[str, str]:
+        return {
+            name: SessionManager._mcp_digest(value)
+            for name, value in servers.items()
+        }
+
+    @staticmethod
+    def _read_copied_mcp(record: Path) -> dict | None:
+        """The digests of the servers cswap copied, or None if unknown."""
+        if not record.is_file():
+            return None
+        data = SessionManager._load_json_object(record)
+        copied = data.get(MCP_KEY) if data is not None else None
+        return copied if isinstance(copied, dict) else None
+
+    def _write_copied_mcp(self, record: Path, copied: dict[str, str]) -> None:
+        try:
+            atomic_write_json(record, {"schemaVersion": 1, MCP_KEY: copied})
+        except OSError as e:
+            self._logger.warning(f"Could not write {record.name}: {e}")
 
     def _ensure_mcp_marker(self, marker: Path) -> None:
         if marker.exists():
