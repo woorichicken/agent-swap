@@ -7637,3 +7637,242 @@ class TestBlockedDecisionsAreLogged:
             harness.engine = harness._make_engine(dry_run=True)
             harness.tick_with_usage({"1": _usage(95), "2": _usage(100), "3": _usage(94)})
         assert self._messages(caplog) == []
+
+
+class TestTheUserActsDuringATick:
+    """What the user did while a tick was reading usage beats what it decided."""
+
+    LEAVE_ONE_FOR_THREE = {"1": _usage(95), "2": _usage(50), "3": _usage(10)}
+
+    def _tick_while(self, harness, monkeypatch, act) -> TickOutcome:
+        real = harness.switcher.live_session_pids_for
+        done = []
+
+        def act_once_then_read(*args, **kwargs):
+            if not done:
+                done.append(True)
+                act()
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(
+            harness.switcher, "live_session_pids_for", act_once_then_read)
+        outcome = harness.tick_with_usage(self.LEAVE_ONE_FOR_THREE)
+        assert done, "premise: the user acted inside the tick"
+        return outcome
+
+    def _reasons(self, harness) -> list[str]:
+        return [e.reason for e in harness.events if isinstance(e, NoSwitchEvent)]
+
+    def test_an_untouched_tick_moves(self, harness, monkeypatch):
+        assert self._tick_while(harness, monkeypatch, lambda: None) is TickOutcome.SWITCHED
+        assert harness.active_number() == 3
+
+    def test_an_account_disabled_meanwhile_is_not_switched_to(self, harness, monkeypatch):
+        outcome = self._tick_while(
+            harness, monkeypatch,
+            lambda: harness.switcher.set_account_disabled("3", True))
+
+        assert outcome is TickOutcome.NO_ACTION
+        assert harness.active_number() == 1
+        assert self._reasons(harness) == ["accounts-changed"]
+
+    def test_an_account_the_user_just_picked_is_not_undone(self, harness, monkeypatch):
+        outcome = self._tick_while(
+            harness, monkeypatch,
+            lambda: harness.switcher.switch_to("2", json_output=True))
+
+        assert outcome is TickOutcome.NO_ACTION
+        assert harness.active_number() == 2
+        assert self._reasons(harness) == ["accounts-changed"]
+
+    def test_a_number_that_changed_hands_is_not_switched_to(self, harness, monkeypatch):
+        outcome = self._tick_while(
+            harness, monkeypatch, lambda: harness.switcher.swap_accounts("2", "3"))
+
+        assert outcome is TickOutcome.NO_ACTION
+        assert harness.active_number() == 1
+        assert self._reasons(harness) == ["accounts-changed"]
+
+
+class TestAnUnreadableCredentialKeepsItsQuarantine:
+    BELOW = {"1": _usage(10), "2": _usage(0), "3": _usage(50)}
+    OVER = {"1": _usage(95), "2": _usage(0), "3": _usage(50)}
+
+    @pytest.mark.skipif(
+        os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions (non-root)")
+    def test_a_read_that_fails_once_does_not_release_it(self, harness):
+        harness.engine._quarantine("2", "b@example.com", "identity-conflict")
+        stored = harness.switcher._backup_enc_path("2", "b@example.com")
+        stored.chmod(0o000)
+        try:
+            harness.tick_with_usage(self.BELOW)
+        finally:
+            stored.chmod(0o600)
+
+        assert harness.tick_with_usage(self.OVER) is TickOutcome.SWITCHED
+
+        assert harness.active_number() == 3
+        assert "2" in harness.state()["quarantine"]
+
+    def test_a_backed_off_keychain_releases_nobody(self, harness, monkeypatch):
+        from claude_swap.credentials import KeychainBackedOff
+
+        for number, email in (("2", "b@example.com"), ("3", "c@example.com")):
+            harness.engine._quarantine(number, email, "invalid_grant")
+            harness.switcher._backup_enc_path(number, email).unlink()
+
+        def backed_off(*_args, **_kwargs):
+            raise KeychainBackedOff("backed off after a failure")
+
+        harness.switcher.platform = Platform.MACOS
+        monkeypatch.setattr(harness.switcher._store, "_kc_read_backup", backed_off)
+
+        state = harness.engine._release_recovered_quarantines(harness.engine._read_state())
+
+        assert set(state["quarantine"]) == {"2", "3"}
+
+
+class TestALoginSavedWhileTheOldOneIsRefused:
+    """The refusal is about the token that was sent, not the login saved since."""
+
+    USAGE = {"1": _usage(95), "2": _usage(10)}
+
+    def _fleet(self, temp_home) -> EngineHarness:
+        h = EngineHarness(temp_home)
+        h.seed(1, "a@example.com")
+        h.seed(2, "b@example.com", expires_at=1)
+        h.make_live("a@example.com", 1)
+        return h
+
+    def test_the_new_login_is_used_on_the_next_tick(self, temp_home):
+        h = self._fleet(temp_home)
+        new_login = json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-2-new", "refreshToken": "rt-2-new",
+            "expiresAt": int(h.clock() * 1000) + 3_600_000,
+        }})
+
+        def refused_while_the_user_logs_in(_credentials):
+            h.switcher._write_account_credentials("2", "b@example.com", new_login)
+            return oauth.RefreshOutcome(None, "invalid_grant")
+
+        with patch("claude_swap.autoswitch.oauth.try_refresh_oauth_credentials",
+                   side_effect=refused_while_the_user_logs_in):
+            h.tick_with_usage(self.USAGE)
+
+        assert h.tick_with_usage(self.USAGE) is TickOutcome.SWITCHED
+        assert h.active_number() == 2
+
+    def test_a_refused_login_nobody_replaced_stays_out(self, temp_home):
+        h = self._fleet(temp_home)
+        with patch("claude_swap.autoswitch.oauth.try_refresh_oauth_credentials",
+                   return_value=oauth.RefreshOutcome(None, "invalid_grant")) as refresh:
+            h.tick_with_usage(self.USAGE)
+            assert h.tick_with_usage(self.USAGE) is TickOutcome.BLOCKED
+
+        refresh.assert_called_once()
+        assert "2" in h.state()["quarantine"]
+
+
+class TestTheClockWasSetBack:
+    OVER = {"1": _usage(95), "2": _usage(10)}
+
+    @pytest.mark.parametrize("switched_ago, outcome", [
+        (-86_400.0, TickOutcome.SWITCHED),
+        (-5.0, TickOutcome.NO_ACTION),
+        (5.0, TickOutcome.NO_ACTION),
+    ], ids=["a-day-ahead", "seconds-ahead", "just-now"])
+    def test_a_switch_stamped_far_ahead_does_not_hold(
+        self, harness, switched_ago, outcome
+    ):
+        harness.engine._mutate_state(
+            lambda s: s.update(lastSwitchAt=harness.clock.now - switched_ago))
+
+        assert harness.tick_with_usage(self.OVER) is outcome
+
+    def test_an_idle_hold_begun_ahead_starts_over(self, harness):
+        idle = {"1": USAGE_TOKEN_EXPIRED, "2": _usage(10)}
+        harness.tick_with_usage(idle)
+        harness.clock.advance(-86_400.0)
+        harness.tick_with_usage(idle)
+        harness.clock.advance(IDLE_HOLD_MAX_S + 1)
+
+        harness.tick_with_usage(idle)
+
+        reasons = [e.reason for e in harness.events if isinstance(e, NoSwitchEvent)]
+        assert reasons == ["active-idle", "active-idle", "active-usage-unknown"]
+
+
+class TestTheSwitchRecordCannotBeSaved:
+    LEAVE_ONE = {"1": _usage(95), "2": _usage(50), "3": _usage(10)}
+    LEAVE_THREE = {"1": _usage(95), "2": _usage(10), "3": _usage(95)}
+
+    @pytest.fixture
+    def full_disk(self, monkeypatch):
+        from claude_swap.settings import atomic_write_json
+
+        disk = {"full": True}
+
+        def write(path, data):
+            if disk["full"]:
+                raise OSError(28, "No space left on device")
+            atomic_write_json(path, data)
+
+        monkeypatch.setattr("claude_swap.autoswitch.atomic_write_json", write)
+        return disk
+
+    def test_the_switch_is_still_reported(self, harness, full_disk):
+        assert harness.tick_with_usage(self.LEAVE_ONE) is TickOutcome.SWITCHED
+
+        switch = next(e for e in harness.events if isinstance(e, SwitchEvent))
+        assert switch.to_ref["number"] == harness.active_number() == 3
+        assert "No space left on device" in switch.warnings[-1]
+
+    def test_the_cooldown_still_holds_in_this_process(self, harness, full_disk):
+        harness.tick_with_usage(self.LEAVE_ONE)
+        harness.clock.advance(1)
+
+        assert harness.tick_with_usage(self.LEAVE_THREE) is TickOutcome.NO_ACTION
+
+        assert harness.active_number() == 3
+        assert harness.events[-1].reason == "cooldown"
+
+    def test_the_record_reaches_the_file_with_the_next_write(self, harness, full_disk):
+        harness.tick_with_usage(self.LEAVE_ONE)
+        full_disk["full"] = False
+
+        harness.engine._quarantine("2", "b@example.com", "invalid_grant")
+
+        assert harness.state()["lastSwitchTo"] == "3"
+        assert harness.state()["lastSwitchFrom"] == 1
+
+
+class TestAccountInUseRestingOnA429:
+    def test_control_it_is_left_once_its_window_rolled_over(self, harness):
+        """An old reading must not hold the engine for the rest of a long backoff."""
+        from datetime import datetime, timezone
+
+        from claude_swap.usage_store import FetchRecord
+
+        store = harness.switcher._usage_store
+        who = {"1": ("a@example.com", ""), "2": ("b@example.com", "")}
+        resets_at = datetime.fromtimestamp(
+            harness.clock.now + 1200.0, tz=timezone.utc).isoformat()
+        store.record({"1": FetchRecord(usage={
+            "five_hour": {"pct": 60.0, "resets_at": resets_at},
+            "seven_day": {"pct": 10.0}})}, who)
+        store.record(
+            {"1": FetchRecord(error="http-429", retry_after_s=3600.0)}, who)
+
+        def ticks(count: int) -> None:
+            for _ in range(count):
+                store.record({"2": FetchRecord(usage={
+                    "five_hour": {"pct": 10.0}, "seven_day": {"pct": 10.0}})}, who)
+                harness.tick_with_entries(store.entries(who))
+
+        harness.clock.advance(1100.0)
+        ticks(harness.settings.unhealthy_ticks + 1)
+        assert harness.active_number() == 1
+
+        harness.clock.advance(200.0)
+        ticks(harness.settings.unhealthy_ticks)
+        assert harness.active_number() == 2

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -1922,6 +1923,14 @@ class TestAdopt:
         clock.advance(300.0)
         assert set(store.reserve(["1"], IDENT, respect_plans=True)) == {"1"}
 
+    def test_a_header_readings_reset_caps_the_hold_too(self, store, clock):
+        usage = {
+            **self._usage_resetting_in(clock, 300.0),
+            "source": oauth.USAGE_SOURCE_HEADERS,
+        }
+        store.adopt({"1": (usage, 0.0)}, IDENT, hold_s=900.0)
+        assert store.entries(IDENT)["1"].held_until == pytest.approx(clock.now + 300.0)
+
     def test_a_scoped_windows_reset_caps_the_hold_too(self, store, clock):
         # A scoped window counts whichever models this machine watches.
         usage = self._usage_resetting_in(clock, 3000.0, scoped_s=120.0)
@@ -1974,3 +1983,150 @@ class TestAdopt:
         store.adopt({"2": (USAGE, 0.0)}, IDENT)
         row = json.loads(store.path.read_text(encoding="utf-8"))["accounts"]["2"]
         assert (row["email"], row["organizationUuid"]) == IDENT["2"]
+
+
+class TestAResponseWithoutAnyWindow:
+    def test_it_does_not_wipe_a_trusted_reading(self, store, clock):
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT)
+        clock.advance(60)
+
+        store.record({"1": FetchRecord(usage=None)}, IDENT)
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.decision_value() == USAGE
+        assert entry.age_s == 60.0
+        assert entry.last_error == "bad-response"
+
+    @pytest.mark.parametrize("reset_in, kept", [(60, False), (3000, True)])
+    @pytest.mark.parametrize("window", ["five_hour", "scoped"])
+    def test_it_keeps_a_full_reading_only_until_a_window_resets(
+        self, store, clock, window, reset_in, kept,
+    ):
+        resets_at = datetime.fromtimestamp(clock.now + reset_in, timezone.utc).isoformat()
+        full = {"pct": 100.0, "resets_at": resets_at}
+        reading = {"seven_day": {"pct": 10.0}}
+        reading[window] = [{"name": "Fable", **full}] if window == "scoped" else full
+        store.record({"1": FetchRecord(usage=reading)}, IDENT)
+        clock.advance(120)
+
+        store.record({"1": FetchRecord(usage=None)}, IDENT)
+
+        assert store.entries(IDENT)["1"].last_good == (reading if kept else None)
+
+    def test_it_replaces_a_reading_too_old_to_trust(self, store, clock):
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT)
+        clock.advance(TRUST_MAX_AGE_S + 1)
+
+        store.record({"1": FetchRecord(usage=None)}, IDENT)
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.last_good is None
+        assert entry.last_error is None
+
+
+class TestAReadingAdoptedDuringAFetch:
+    NEWER = {"five_hour": {"pct": 80.0}, "seven_day": {"pct": 10.0}}
+
+    def test_the_older_fetch_does_not_replace_it(self, store, clock):
+        claims = store.reserve(["1"], IDENT, respect_plans=True)
+        clock.advance(20)
+        store.adopt({"1": (self.NEWER, 5.0)}, IDENT)
+        clock.advance(5)
+
+        assert store.record({"1": FetchRecord(usage=USAGE)}, IDENT, claims) == {"1"}
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.last_good == self.NEWER
+        assert entry.age_s == 10.0
+        assert not entry.claimed(clock.now)
+
+    def test_a_fetch_begun_after_it_replaces_it(self, store, clock):
+        store.adopt({"1": (self.NEWER, 200.0)}, IDENT)
+        claims = store.reserve(["1"], IDENT, respect_plans=True)
+        clock.advance(5)
+
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT, claims)
+
+        assert store.entries(IDENT)["1"].last_good == USAGE
+
+
+class TestTheClockWasSetBack:
+    HOUR = 3600.0
+
+    def test_a_reading_from_the_future_is_read_again(self, store, clock):
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT)
+        clock.advance(-self.HOUR)
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.decision_value() is None
+        assert not entry.fresh(clock.now)
+        assert set(store.reserve(["1"], IDENT, respect_plans=True)) == {"1"}
+
+    def test_a_claim_from_the_future_does_not_block(self, store, clock):
+        store.claim(["1"], IDENT)
+        clock.advance(-self.HOUR)
+
+        assert set(store.reserve(["1"], IDENT, respect_plans=True)) == {"1"}
+
+    def test_a_new_reading_replaces_one_from_the_future(self, store, clock):
+        store.record({"1": FetchRecord(usage={"five_hour": {"pct": 1.0}})}, IDENT)
+        clock.advance(-self.HOUR)
+
+        assert store.adopt({"1": (USAGE, 0.0)}, IDENT) == {"1"}
+
+    def test_a_reading_a_moment_ahead_is_still_fresh(self, store, clock):
+        store.record({"1": FetchRecord(usage=USAGE)}, IDENT)
+        clock.advance(-1.0)
+
+        assert store.entries(IDENT)["1"].decision_value() == USAGE
+
+
+class TestARefusalWithARetryAfter:
+    """Nobody may ask again before the server's deadline, so nothing is fresher."""
+
+    PLAN = (600.0, 600.0)
+
+    def _record_refusal(self, store, clock, retry_after_s) -> dict:
+        reading = TestAdopt._rejected_reading(clock, 3600.0, retry_after_s)
+        after_s, interval_s = self.PLAN
+        store.record({"1": FetchRecord(usage=reading)}, IDENT,
+                     plans={"1": (clock.now + after_s, interval_s)})
+        clock.advance(after_s + 1)
+        return reading
+
+    def test_it_is_known_until_the_deadline(self, store, clock):
+        reading = self._record_refusal(store, clock, 3600.0)
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.decision_value() == reading
+        assert oauth.account_headroom(entry.decision_value()) == 0.0
+
+    def test_control_resting_on_a_429_ends_with_the_window(self, store, clock):
+        resets_soon = TestExtendedTrust()._usage_resetting_at(clock, 1200.0)
+        store.record({"1": FetchRecord(usage=resets_soon)}, IDENT)
+        store.record({"1": FetchRecord(error="http-429", retry_after_s=3600.0)}, IDENT)
+
+        clock.advance(1100.0)
+        assert store.entries(IDENT)["1"].decision_value() == resets_soon
+
+        clock.advance(200.0)
+        entry = store.entries(IDENT)["1"]
+        assert entry.in_backoff(clock.now)
+        assert entry.decision_value() is None
+
+    def test_control_a_newer_reading_is_not_trusted_for_the_refusals_deadline(
+        self, store, clock
+    ):
+        self._record_refusal(store, clock, 3600.0)
+        store.adopt({"1": (USAGE, 0.0)}, IDENT)
+        clock.advance(STALE_OK_S + 1)
+
+        entry = store.entries(IDENT)["1"]
+        assert entry.in_backoff(clock.now)
+        assert entry.decision_value() is None
+
+    def test_without_a_deadline_it_is_asked_again(self, store, clock):
+        self._record_refusal(store, clock, None)
+
+        assert store.entries(IDENT)["1"].decision_value() is None
+        assert set(store.reserve(["1"], IDENT, respect_plans=True)) == {"1"}

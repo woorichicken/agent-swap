@@ -673,6 +673,13 @@ def _headroom_by_account(
     }
 
 
+# What a switch leaves for the cooldown and the no-return rule.
+_SWITCH_RECORD = (
+    "lastSwitchAt", "lastSwitchTo", "lastSwitchFrom",
+    "leftHeadroom", "leftRecoveryAt", "leftTrigger",
+)
+
+
 def read_state(path: Path) -> dict:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -744,6 +751,9 @@ class AutoSwitchEngine:
         # ``_idle_hold_slow`` is per-tick like ``_blocked_wait_long``.
         self._idle_hold_since: float | None = None
         self._idle_hold_slow = False
+        # Which credential the last ``_freshen_target`` verdict was about.
+        self._judged_fingerprint: str | None = None
+        self._unsaved_switch: dict | None = None
         # One-shot typo guard for ``autoswitch.model``: resolved (and possibly
         # warned) on the first tick where every relevant account has readable
         # usage — adaptive polling legitimately leaves gaps before that.
@@ -756,7 +766,32 @@ class AutoSwitchEngine:
         return FileLock(self.state_path.parent / ".autoswitch_state.lock")
 
     def _read_state(self) -> dict:
-        return read_state(self.state_path)
+        state = read_state(self.state_path)
+        if self._unsaved_switch is not None:
+            saved_at = state.get("lastSwitchAt")
+            if (
+                not isinstance(saved_at, (int, float))
+                or saved_at < self._unsaved_switch["lastSwitchAt"]
+            ):
+                state.update(self._unsaved_switch)
+        return state
+
+    def _write_state(self, state: dict) -> None:
+        atomic_write_json(self.state_path, state)
+        self._unsaved_switch = None
+
+    def _record_switch(self, state: dict) -> str | None:
+        """Save the switch just made, or remember it in this process and say why not."""
+        try:
+            self._write_state(state)
+        except OSError as e:
+            self._unsaved_switch = {key: state.get(key) for key in _SWITCH_RECORD}
+            _logger.warning("Could not save the auto-switch state: %r", e)
+            return (
+                f"could not save the auto-switch state ({e.strerror or e}); "
+                "the cooldown lasts only while this process runs"
+            )
+        return None
 
     def _mutate_state(self, mutator: Callable[[dict], None]) -> dict:
         """Read-modify-write the state file under its lock; returns new state.
@@ -769,14 +804,19 @@ class AutoSwitchEngine:
             state = self._read_state()
             state["schemaVersion"] = STATE_SCHEMA_VERSION
             mutator(state)
-            atomic_write_json(self.state_path, state)
+            self._write_state(state)
             return state
 
     # -- quarantine -----------------------------------------------------------
 
-    def _quarantine(self, number: str, email: str, reason: str) -> None:
-        creds = self.switcher.read_account_credentials(number, email)
-        fingerprint = _refresh_fingerprint(creds) if creds else None
+    def _quarantine(
+        self, number: str, email: str, reason: str, fingerprint: str | None = None
+    ) -> None:
+        """``fingerprint`` names the credential that was refused; a login saved
+        since then has another one, which releases the slot on the next tick."""
+        if fingerprint is None:
+            creds = self.switcher.read_account_credentials(number, email)
+            fingerprint = _refresh_fingerprint(creds) if creds else None
 
         def add(state: dict) -> None:
             state.setdefault("quarantine", {})[number] = {
@@ -807,7 +847,11 @@ class AutoSwitchEngine:
                     (number, entry.get("email", ""), "account-replaced")
                 )
                 continue
-            creds = self.switcher.read_account_credentials(number, email_now)
+            creds, unreadable = self.switcher._read_account_credentials_ex(
+                number, email_now
+            )
+            if unreadable:
+                continue
             fingerprint = _refresh_fingerprint(creds) if creds else None
             if fingerprint != entry.get("refreshTokenFingerprint"):
                 to_release.append((number, email_now, "credentials-replaced"))
@@ -856,6 +900,7 @@ class AutoSwitchEngine:
         touches the slot's *backup* store; the active credential belongs to
         Claude Code.
         """
+        self._judged_fingerprint = None
         if self.switcher.account_kind_for(number) == "api_key":
             return "ok"  # API keys don't expire/refresh
         if self._held_by_live_session(number, email):
@@ -863,6 +908,7 @@ class AutoSwitchEngine:
         creds = self.switcher.read_account_credentials(number, email)
         if not creds:
             return "transient"
+        self._judged_fingerprint = _refresh_fingerprint(creds)
         data = oauth.extract_oauth_data(creds)
         if not data:
             return "invalid_grant"
@@ -882,7 +928,9 @@ class AutoSwitchEngine:
         # via fingerprint CAS — so a freshen racing the collector (or a
         # sibling surface) can no longer double-consume one grant.
         outcome = self.switcher.consume_backup_grant(number, email, creds)
+        self._judged_fingerprint = outcome.consumed_fp or self._judged_fingerprint
         if outcome.error is None and outcome.credentials:
+            self._judged_fingerprint = _refresh_fingerprint(outcome.credentials)
             # The gate already persisted the successor (or adopted a racing
             # writer's newer lineage) under its own lock.
             if self._note_token_identity(number, outcome.token_account):
@@ -953,7 +1001,12 @@ class AutoSwitchEngine:
         """Evaluate once: poll usage, maybe switch. Never raises."""
         try:
             outcome = self._tick_inner()
-            self._persist_health_counters(self._health_account)
+            try:
+                self._persist_health_counters(self._health_account)
+            except (OSError, ClaudeSwitchError) as e:
+                if outcome is not TickOutcome.SWITCHED:
+                    raise
+                _logger.warning("Could not save the health counters: %r", e)
             return outcome
         except ClaudeSwitchError as e:
             self._emit(ErrorEvent(message=str(e), transient=True))
@@ -1162,6 +1215,7 @@ class AutoSwitchEngine:
         # global rather than raising mid-tick.
         policies = self.switcher.account_policies()
         thresholds = self._resolve_thresholds(settings, policies=policies)
+        owners = {num: self._slot_owner(num) for num in policies}
         # Cadence follows the same snapshot, and does so BEFORE collection is
         # planned below — see `_refresh_poll_policy_inputs`.
         self._refresh_poll_policy_inputs(thresholds)
@@ -1258,7 +1312,7 @@ class AutoSwitchEngine:
                 # switch for yet; crawl slowly instead of burning failover
                 # ticks (Finding 2 of the usage-lapse investigation).
                 now = self.clock()
-                if self._idle_hold_since is None:
+                if self._idle_hold_since is None or self._idle_hold_since > now:
                     self._idle_hold_since = now
                 if now - self._idle_hold_since <= IDLE_HOLD_MAX_S:
                     self._unhealthy_ticks = 0
@@ -1638,17 +1692,20 @@ class AutoSwitchEngine:
                     continue
                 # Dry-run stops at the decision: no token refresh, no
                 # quarantine writes — freshening is a mutation.
-                return self._perform(num, email, trigger, left_snapshot)
+                return self._perform(
+                    num, email, trigger, left_snapshot, owners.get(num), current)
             status = self._freshen_target(num, email)
             if status == "identity-conflict":
                 # The slot's credential is alive but belongs to a different
                 # account — switching onto it would silently run the wrong
                 # account. Quarantine (auto-released once a re-add replaces
                 # the credential).
-                self._quarantine(num, email, "identity-conflict")
+                self._quarantine(
+                    num, email, "identity-conflict", self._judged_fingerprint)
                 continue
             if status == "invalid_grant":
-                self._quarantine(num, email, "invalid_grant")
+                self._quarantine(
+                    num, email, "invalid_grant", self._judged_fingerprint)
                 continue
             if status == "transient":
                 transient_failure = True
@@ -1670,7 +1727,8 @@ class AutoSwitchEngine:
             if status == "skip-live-session":
                 held_by_session.append(num)
                 continue
-            return self._perform(num, email, trigger, left_snapshot)
+            return self._perform(
+                num, email, trigger, left_snapshot, owners.get(num), current)
 
         if systemic or transient_failure:
             self._emit(
@@ -2514,6 +2572,8 @@ class AutoSwitchEngine:
         email: str,
         trigger: str,
         left: tuple[float | None, float],
+        owner: tuple[str, str] | None,
+        leaving: str,
     ) -> TickOutcome:
         if self.dry_run:
             current = self.switcher.current_account_number()
@@ -2540,6 +2600,15 @@ class AutoSwitchEngine:
             state = self._read_state()
             if trigger in ("proactive", "consume-first", "priority") and self._in_cooldown(state):
                 self._emit(NoSwitchEvent(reason="cooldown"))
+                return TickOutcome.NO_ACTION
+            if self.switcher.current_account_number() != leaving:
+                self._emit(NoSwitchEvent(
+                    reason="accounts-changed",
+                    detail=f"account {leaving} is no longer the one in use"))
+                return TickOutcome.NO_ACTION
+            outdated = self._outdated_decision(number, owner)
+            if outdated:
+                self._emit(NoSwitchEvent(reason="accounts-changed", detail=outdated))
                 return TickOutcome.NO_ACTION
 
             result = self.switcher.switch_to(number, json_output=True)
@@ -2573,13 +2642,13 @@ class AutoSwitchEngine:
             # nulls then runs the wrong legs. Record it directly so the
             # reader never has to guess.
             state["leftTrigger"] = trigger
-            atomic_write_json(self.state_path, state)
+            unsaved = self._record_switch(state)
 
         event = SwitchEvent(
             trigger=trigger,
             from_ref=result.get("from"),
             to_ref=result.get("to"),
-            warnings=result.get("warnings", []),
+            warnings=[*result.get("warnings", []), *([unsaved] if unsaved else [])],
         )
         # The switcher logs "Switched from account X to Y" for every switch,
         # manual or automatic alike; without this line the log cannot tell
@@ -2595,6 +2664,20 @@ class AutoSwitchEngine:
         return TickOutcome.SWITCHED
 
     # -- helpers --------------------------------------------------------------
+
+    def _slot_owner(self, number: str) -> tuple[str, str]:
+        identity = self.switcher.account_identity(number)
+        return identity["email"], identity["organizationUuid"]
+
+    def _outdated_decision(
+        self, number: str, owner: tuple[str, str] | None
+    ) -> str | None:
+        """What the user changed since this tick chose ``number``, if it matters."""
+        if self._slot_owner(number) != owner:
+            return f"account {number} is another account now"
+        if self.switcher.is_account_disabled(number):
+            return f"account {number} was just disabled"
+        return None
 
     def _binding(
         self, value: dict | str | None, settings: AutoSwitchSettings, line: float
@@ -2618,7 +2701,8 @@ class AutoSwitchEngine:
         last = state.get("lastSwitchAt")
         if not isinstance(last, (int, float)):
             return False
-        return (self.clock() - last) < self.settings.cooldown_seconds
+        # A stamp further ahead than one cooldown is from before the clock was set back.
+        return abs(self.clock() - last) < self.settings.cooldown_seconds
 
     def _check_model_names(
         self, quarantined: set[str], usage: dict[str, dict | str | None]

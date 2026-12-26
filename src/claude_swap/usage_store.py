@@ -63,6 +63,16 @@ CLAIM_TTL_S = 90.0  # in-flight claim window: skip just-claimed accounts
 LEGACY_CLAIM_TTL_S = 10.0  # additive-schema overlap with older collectors
 
 
+CLOCK_JITTER_S = 5.0
+
+
+def _measured_ago(measured_at: float | None, now: float) -> float | None:
+    """Age of a measurement; None when unknown or stamped before the clock was set back."""
+    if measured_at is None or measured_at > now + CLOCK_JITTER_S:
+        return None
+    return now - measured_at
+
+
 def _live_claim(
     claim_until: float | None, last_attempt_at: float | None, now: float
 ) -> bool:
@@ -76,7 +86,7 @@ def _live_claim(
     fenced form; see its comment.)
     """
     if claim_until is not None:
-        return now < claim_until
+        return now < claim_until <= now + CLAIM_TTL_S + CLOCK_JITTER_S
     return (
         last_attempt_at is not None
         and (now - last_attempt_at) < LEGACY_CLAIM_TTL_S
@@ -316,7 +326,8 @@ class UsageEntry:
     held_until: float | None = None
 
     def fresh(self, now: float, ttl: float = SERVE_TTL_S) -> bool:
-        return self.fetched_at is not None and (now - self.fetched_at) <= ttl
+        age_s = _measured_ago(self.fetched_at, now)
+        return age_s is not None and age_s <= ttl
 
     def in_backoff(self, now: float) -> bool:
         return self.backoff_until is not None and now < self.backoff_until
@@ -963,7 +974,7 @@ class UsageStore:
             if not isinstance(fetched_at, (int, float)):
                 fetched_at = None
             last_good = row.get("lastGood")
-            age_s = (now - fetched_at) if fetched_at is not None else None
+            age_s = _measured_ago(fetched_at, now)
             consecutive_failures = int(row.get("consecutiveFailures") or 0)
             next_poll_at = _num_or_none(row.get("nextPollAt"))
             last_attempt_at = _num_or_none(row.get("lastAttemptAt"))
@@ -1002,6 +1013,16 @@ class UsageStore:
             # polls this account and hands its readings over, so between two
             # hand-overs the last one is what decisions should run on.
             held = held_until is not None and now < held_until
+            backoff_until = _num_or_none(row.get("backoffUntil"))
+            # Only a refused probe: its reading says "at the limit" until then.
+            # After a failure the usage may have moved, so a rest adds no trust.
+            told_to_wait = (
+                backoff_until is not None
+                and now < backoff_until
+                and row.get("lastError") is None
+                and isinstance(last_good, dict)
+                and isinstance(last_good.get("rejected"), dict)
+            )
             trust_extended = (
                 within_ceiling
                 and (
@@ -1009,6 +1030,7 @@ class UsageStore:
                     or (next_poll_at is not None and now < next_poll_at)
                     or live_claim
                     or held
+                    or told_to_wait
                 )
             )
             out[num] = UsageEntry(
@@ -1018,7 +1040,7 @@ class UsageStore:
                 last_attempt_at=last_attempt_at,
                 consecutive_failures=consecutive_failures,
                 last_error=row.get("lastError"),
-                backoff_until=_num_or_none(row.get("backoffUntil")),
+                backoff_until=backoff_until,
                 next_poll_at=next_poll_at,
                 poll_interval_s=_num_or_none(row.get("pollIntervalS")),
                 last_429_at=_num_or_none(row.get("last429At")),
@@ -1155,6 +1177,9 @@ class UsageStore:
         def apply(num: str, row: dict) -> None:
             accepted.add(num)
             rec = outcomes[num]
+            began_at = (
+                _num_or_none(row.get("lastAttemptAt")) if claims is not None else None
+            )
             row["claimId"] = None
             row["claimUntil"] = 0.0
             if rec.sentinel is not None:
@@ -1162,9 +1187,24 @@ class UsageStore:
                     row["rejectedFingerprint"] = rec.rejected_fp
                 return
             row["lastAttemptAt"] = now
+            if (
+                rec.error is None
+                and rec.usage is None
+                and _still_describes_the_account(row, now)
+            ):
+                rec = replace(rec, error="bad-response")
+                row["authDeadStrikes"] = 0
             if rec.error is None:
-                row["lastGood"] = rec.usage
-                row["fetchedAt"] = now
+                measured_at = _num_or_none(row.get("fetchedAt"))
+                # A reading adopted while this request was in flight.
+                superseded = (
+                    began_at is not None
+                    and measured_at is not None
+                    and began_at < measured_at <= now
+                )
+                if not superseded:
+                    row["lastGood"] = rec.usage
+                    row["fetchedAt"] = now
                 # Replace the old, possibly due plan in the outcome transaction
                 # so no collector can slip into a record→replan gap.
                 plan = plans.get(num) if plans is not None else None
@@ -1174,7 +1214,8 @@ class UsageStore:
                 row["lastError"] = None
                 # A confirmed probe rejection's Retry-After is a deadline no
                 # collector may fetch before (see _rejection_backoff_until).
-                row["backoffUntil"] = _rejection_backoff_until(rec.usage, now)
+                if not superseded:
+                    row["backoffUntil"] = _rejection_backoff_until(rec.usage, now)
                 row["rejectedFingerprint"] = None
                 row["authDeadStrikes"] = 0  # a success proves the token is alive
             else:
@@ -1276,7 +1317,7 @@ class UsageStore:
             usage, age_s = readings[num]
             fetched_at = now - max(0.0, age_s)
             stored = _num_or_none(row.get("fetchedAt"))
-            if stored is None or fetched_at > stored:
+            if _measured_ago(stored, now) is None or fetched_at > stored:
                 row["lastGood"] = usage
                 row["fetchedAt"] = fetched_at
                 stored = fetched_at
@@ -1291,7 +1332,7 @@ class UsageStore:
             # Every scoped window, not only the models this machine watches:
             # the store does not know them, and a hold lifted early costs one
             # fetch at most.
-            reset_at = _earliest_reset(row.get("lastGood"), ("all",))
+            reset_at = _earliest_reset(_every_window_of(row.get("lastGood")), ("all",))
             if reset_at is not None:
                 held_until = min(held_until, reset_at)
             if held_until > now:
@@ -1344,6 +1385,29 @@ class UsageStore:
         self._mutate(identities, nums, apply)
 
 
+def _every_window_of(usage: object) -> dict | None:
+    """The reading without its source: a header reading hides its windows from
+    decisions when one is missing, but the ones it has still reset."""
+    if not isinstance(usage, dict):
+        return None
+    return {key: value for key, value in usage.items() if key != "source"}
+
+
+def _still_describes_the_account(row: dict, now: float) -> bool:
+    fetched_at = _num_or_none(row.get("fetchedAt"))
+    return (
+        isinstance(row.get("lastGood"), dict)
+        and fetched_at is not None
+        and now - fetched_at <= TRUST_MAX_AGE_S
+        and not _a_window_has_reset(row["lastGood"], now)
+    )
+
+
+def _a_window_has_reset(usage: dict, now: float) -> bool:
+    resets = (parse_reset_ts(at) for _, _, at in oauth.relevant_windows(usage, ("all",)))
+    return any(ts is not None and ts <= now for ts in resets)
+
+
 def _num_or_none(value: object) -> float | None:
     return float(value) if isinstance(value, (int, float)) else None
 
@@ -1368,7 +1432,8 @@ def _row_eligible(
     ):
         return False
     fetched_at = _num_or_none(row.get("fetchedAt"))
-    stale = fetched_at is None or (now - fetched_at) > SERVE_TTL_S
+    age_s = _measured_ago(fetched_at, now)
+    stale = age_s is None or age_s > SERVE_TTL_S
     next_poll_at = _num_or_none(row.get("nextPollAt"))
     poll_due = next_poll_at is not None and now >= next_poll_at
     overslept = repair_overslept and _plan_oversleeps_interval(
