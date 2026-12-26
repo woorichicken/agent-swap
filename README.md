@@ -347,7 +347,7 @@ A session refreshes its own copy of the account's token, so once it exits, the c
 
 - With `--share-history`, a session started under one account shows up in `--resume` under the others, and nothing already saved is lost.
 - User-scope MCP servers (`claude mcp add -s user`) are mirrored from your default profile on every launch — manage them there; changes made inside a session don't persist. Definitions are copied as-is (including inline `env`/`headers` values), but MCP OAuth logins are not — HTTP servers may ask you to authenticate once per profile via `/mcp`.
-- `--no-share` turns sharing off and removes the mirrored MCP config (profiles that never mirrored are left alone).
+- `--no-share` turns sharing off and removes the MCP servers that were mirrored, but keeps the ones you added or changed in the session. A later launch without `--no-share` mirrors your default profile again and drops them. A profile last shared by an older version keeps its mirrored servers until it has been launched once without `--no-share`.
 
 </details>
 

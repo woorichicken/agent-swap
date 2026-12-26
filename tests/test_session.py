@@ -1283,6 +1283,147 @@ class TestMcpMirror:
         assert _session_config(session_dir)["mcpServers"] == {"github": GITHUB_MCP}
 
 
+MCP_COPIED_RECORD = ".cswap-mcp-copied.json"
+
+
+def _set_session_mcp(session_dir, servers):
+    config = _session_config(session_dir)
+    config["mcpServers"] = servers
+    (session_dir / ".claude.json").write_text(json.dumps(config))
+
+
+def _session_mcp(session_dir):
+    return _session_config(session_dir).get("mcpServers")
+
+
+class TestNoShareKeepsTheUsersMcp:
+    """``--no-share`` removes the servers cswap copied, and no others."""
+
+    def test_a_server_added_after_sharing_was_turned_off_stays(self, mcp_setup):
+        _, session_dir, mgr = mcp_setup
+        mgr._sync_sharing(session_dir, share=True)
+        mgr._sync_sharing(session_dir, share=False)
+        assert _session_mcp(session_dir) is None
+
+        _set_session_mcp(session_dir, {"mine": LOCAL_MCP})
+        mgr._sync_sharing(session_dir, share=False)
+
+        assert _session_mcp(session_dir) == {"mine": LOCAL_MCP}
+
+    def test_only_the_copied_servers_are_removed(self, mcp_setup):
+        _, session_dir, mgr = mcp_setup
+        mgr._sync_sharing(session_dir, share=True)
+        _set_session_mcp(session_dir, {"github": GITHUB_MCP, "mine": LOCAL_MCP})
+
+        mgr._sync_sharing(session_dir, share=False)
+
+        assert _session_mcp(session_dir) == {"mine": LOCAL_MCP}
+
+    def test_a_copied_server_the_user_changed_stays(self, mcp_setup):
+        _, session_dir, mgr = mcp_setup
+        mgr._sync_sharing(session_dir, share=True)
+        changed = {**GITHUB_MCP, "env": {"TOKEN": "own"}}
+        _set_session_mcp(session_dir, {"github": changed})
+
+        mgr._sync_sharing(session_dir, share=False)
+
+        assert _session_mcp(session_dir) == {"github": changed}
+
+    def test_adding_back_a_removed_server_makes_it_the_users(self, mcp_setup):
+        _, session_dir, mgr = mcp_setup
+        mgr._sync_sharing(session_dir, share=True)
+        mgr._sync_sharing(session_dir, share=False)
+        _set_session_mcp(session_dir, {"github": GITHUB_MCP})
+
+        mgr._sync_sharing(session_dir, share=False)
+
+        assert _session_mcp(session_dir) == {"github": GITHUB_MCP}
+
+    def test_a_copied_server_the_user_removed_and_added_back_is_theirs(self, mcp_setup):
+        _, session_dir, mgr = mcp_setup
+        mgr._sync_sharing(session_dir, share=True)
+        _set_session_mcp(session_dir, {})
+        mgr._sync_sharing(session_dir, share=False)
+        _set_session_mcp(session_dir, {"github": GITHUB_MCP})
+
+        mgr._sync_sharing(session_dir, share=False)
+
+        assert _session_mcp(session_dir) == {"github": GITHUB_MCP}
+
+    @pytest.mark.parametrize("record", [None, "{broken", "[]", '{"mcpServers": []}'])
+    def test_without_a_usable_record_nothing_is_removed(self, mcp_setup, record):
+        """A profile shared by an older version does not say which servers it copied."""
+        _, session_dir, mgr = mcp_setup
+        mgr._sync_sharing(session_dir, share=True)
+        path = session_dir / MCP_COPIED_RECORD
+        path.unlink(missing_ok=True)
+        if record is not None:
+            path.write_text(record)
+
+        mgr._sync_sharing(session_dir, share=False)
+
+        assert _session_mcp(session_dir) == {"github": GITHUB_MCP}
+
+    def test_one_shared_launch_makes_an_older_profile_removable(self, mcp_setup):
+        _, session_dir, mgr = mcp_setup
+        mgr._sync_sharing(session_dir, share=True)
+        (session_dir / MCP_COPIED_RECORD).unlink(missing_ok=True)
+
+        mgr._sync_sharing(session_dir, share=True)
+        mgr._sync_sharing(session_dir, share=False)
+
+        assert _session_mcp(session_dir) is None
+
+    def test_an_edit_in_the_default_profile_is_still_removed(self, mcp_setup):
+        default_config, session_dir, mgr = mcp_setup
+        mgr._sync_sharing(session_dir, share=True)
+        _set_default_mcp(default_config, {"github": {**GITHUB_MCP, "command": "new"}})
+        mgr._sync_sharing(session_dir, share=True)
+
+        mgr._sync_sharing(session_dir, share=False)
+
+        assert _session_mcp(session_dir) is None
+
+    def test_the_record_holds_no_secret(self, mcp_setup):
+        default_config, session_dir, mgr = mcp_setup
+        _set_default_mcp(
+            default_config, {"github": {"command": "x", "env": {"TOKEN": "secret-value"}}}
+        )
+        mgr._sync_sharing(session_dir, share=True)
+
+        text = (session_dir / MCP_COPIED_RECORD).read_text()
+        assert "github" in text
+        assert "secret-value" not in text
+
+    def test_no_share_with_nothing_copied_takes_no_lock(self, mcp_setup, monkeypatch):
+        _, session_dir, mgr = mcp_setup
+        mgr._sync_sharing(session_dir, share=True)
+        mgr._sync_sharing(session_dir, share=False)
+        _set_session_mcp(session_dir, {"mine": LOCAL_MCP})
+
+        def boom(*args, **kwargs):
+            raise AssertionError("lock taken with nothing to remove")
+
+        monkeypatch.setattr(session_mod, "proper_lockfile", boom)
+        mgr._sync_sharing(session_dir, share=False)
+
+        assert _session_mcp(session_dir) == {"mine": LOCAL_MCP}
+
+    def test_across_launches(
+        self, temp_home, manager, auth_status_tracks_seed, refresh_rotates
+    ):
+        (temp_home / ".claude.json").write_text(
+            json.dumps({"mcpServers": {"github": GITHUB_MCP}})
+        )
+        session_dir, _, _ = manager.setup_session("2", share=True)
+        _set_session_mcp(session_dir, {"github": GITHUB_MCP, "mine": LOCAL_MCP})
+
+        manager.setup_session("2", share=False)
+        manager.setup_session("2", share=False)
+
+        assert _session_mcp(session_dir) == {"mine": LOCAL_MCP}
+
+
 # ---------------------------------------------------------------------------
 # run() / exec handoff
 # ---------------------------------------------------------------------------
