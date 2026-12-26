@@ -1953,6 +1953,67 @@ class TestShareHistoryPosix:
         ).read_text() == "main-a\n"
         assert (session_dir / "projects").is_symlink()
 
+    @staticmethod
+    def _bytes_under(root: Path) -> list[bytes]:
+        return [
+            path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file() and not path.is_symlink()
+        ]
+
+    def test_merge_keeps_a_colliding_file_with_other_content(self, history_setup):
+        source, session_dir, mgr = history_setup
+        for content in ("only in the profile\n", "a later one\n"):
+            projects = session_dir / "projects"
+            if projects.is_symlink():
+                projects.unlink()
+            proj = projects / "-home-user-app"
+            proj.mkdir(parents=True)
+            (proj / "aaa.jsonl").write_text(content)
+
+            mgr._sync_sharing(session_dir, share=True, share_history=True)
+
+            assert projects.is_symlink()
+
+        shared = source / "projects" / "-home-user-app" / "aaa.jsonl"
+        assert shared.read_text() == "main-a\n"
+        kept = self._bytes_under(session_dir)
+        assert b"only in the profile\n" in kept
+        assert b"a later one\n" in kept
+
+    @pytest.mark.parametrize("points_at", ["gone.jsonl", "bbb.jsonl", "."],
+                             ids=["broken", "file", "folder"])
+    def test_merge_keeps_a_link_whose_name_is_taken(self, history_setup, points_at):
+        source, session_dir, mgr = history_setup
+        for _ in range(2):
+            projects = session_dir / "projects"
+            if projects.is_symlink():
+                projects.unlink()
+            proj = projects / "-home-user-app"
+            proj.mkdir(parents=True)
+            (proj / "bbb.jsonl").write_text("main-a\n")
+            (proj / "aaa.jsonl").symlink_to(points_at)
+
+            mgr._sync_sharing(session_dir, share=True, share_history=True)
+
+            assert projects.is_symlink()
+
+        shared = source / "projects" / "-home-user-app" / "aaa.jsonl"
+        assert shared.read_text() == "main-a\n"
+        kept = [p for p in session_dir.rglob("aaa.jsonl*") if p.is_symlink()]
+        assert [os.readlink(p) for p in kept] == [points_at] * 2
+
+    def test_control_merge_drops_an_identical_duplicate(self, history_setup):
+        source, session_dir, mgr = history_setup
+        proj = session_dir / "projects" / "-home-user-app"
+        proj.mkdir(parents=True)
+        (proj / "aaa.jsonl").write_text("main-a\n")
+
+        mgr._sync_sharing(session_dir, share=True, share_history=True)
+
+        assert (session_dir / "projects").is_symlink()
+        assert b"main-a\n" not in self._bytes_under(session_dir)
+
     def test_merge_keeps_an_unterminated_shared_line_whole(self, history_setup):
         source, session_dir, mgr = history_setup
         (source / "history.jsonl").write_text('{"p": "main"}')  # torn tail

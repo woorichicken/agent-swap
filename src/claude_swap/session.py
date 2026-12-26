@@ -36,6 +36,7 @@ session-aware guards); it receives a ``ClaudeAccountSwitcher`` instance.
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import json
 import os
@@ -110,6 +111,9 @@ MCP_MIRROR_MARKER = ".cswap-mcp-mirror-v1"
 # One-time migration stash: session-local MCP definitions displaced by the
 # first mirror land here (write-once) instead of vanishing.
 MCP_DISPLACED_STASH = ".cswap-mcp-displaced.json"
+
+# Profile history files whose name is taken in ~/.claude by other content.
+HISTORY_DISPLACED_DIR = ".cswap-history-displaced"
 
 
 def stale_marker_for(session_dir: Path) -> Path:
@@ -1419,7 +1423,7 @@ class SessionManager:
                 )
                 return False
             try:
-                self._merge_history_into_source(src, dest)
+                displaced = self._merge_history_into_source(src, dest)
             except (OSError, ValueError) as e:
                 # ValueError covers UnicodeDecodeError: a byte-corrupt
                 # history file is "nothing readable to merge", and losing a
@@ -1441,6 +1445,14 @@ class SessionManager:
                     f"{src} — conversation history is now shared."
                 )
             )
+            if displaced:
+                print(
+                    dimmed(
+                        f"{displaced} file(s) differ from the shared copy of "
+                        "the same name; the profile's versions were kept in "
+                        f"{session_dir / HISTORY_DISPLACED_DIR}."
+                    )
+                )
         if not src.exists():
             # Fresh ~/.claude (or first run): seed an empty share target so
             # the generic loop below has something to link.
@@ -1459,26 +1471,51 @@ class SessionManager:
         return True
 
     @staticmethod
-    def _merge_history_into_source(src: Path, dest: Path) -> None:
+    def _displace_history_file(path: Path, dest: Path) -> None:
+        """Move ``path`` (under ``dest``) aside in the profile, never over
+        an earlier displaced file."""
+        kept = (
+            dest.parent / HISTORY_DISPLACED_DIR / dest.name / path.relative_to(dest)
+        )
+        _mkdir_private(kept.parent)
+        name, n = kept.name, 1
+        while os.path.lexists(kept):
+            kept = kept.with_name(f"{name}.{n}")
+            n += 1
+        shutil.move(str(path), str(kept))
+
+    @staticmethod
+    def _merge_history_into_source(src: Path, dest: Path) -> int:
         """Move the profile's own history at ``dest`` into ``src``.
 
-        Directories merge file-by-file (transcript filenames are UUIDs, so
-        collisions mean identical sessions — first writer wins and the
-        duplicate is dropped). ``history.jsonl`` merges by appending lines
+        Returns how many files were kept aside in the profile instead.
+
+        Directories merge file-by-file: a name already taken in ``src`` keeps
+        the shared copy, and the profile's is dropped only when an identical file,
+        else moved to ``HISTORY_DISPLACED_DIR``. ``history.jsonl`` merges by appending lines
         not already present. ``dest`` is removed once empty; any failure —
         an OSError, or a UnicodeDecodeError on a byte-corrupt history file —
         propagates and leaves remaining files in place for the next try.
         """
+        displaced = 0
         if dest.is_dir():
             _mkdir_private(src)
             for path in sorted(dest.rglob("*"), reverse=True):
                 rel = path.relative_to(dest)
                 target = src / rel
-                if path.is_dir():
+                if path.is_dir() and not path.is_symlink():
                     path.rmdir()  # children already moved (reverse walk)
                     continue
-                if target.exists():
-                    path.unlink()
+                if os.path.lexists(target):
+                    if (
+                        not path.is_symlink()
+                        and target.is_file()
+                        and filecmp.cmp(path, target, shallow=False)
+                    ):
+                        path.unlink()
+                    else:
+                        SessionManager._displace_history_file(path, dest)
+                        displaced += 1
                     continue
                 _mkdir_private(target.parent)
                 shutil.move(str(path), str(target))
@@ -1506,6 +1543,7 @@ class SessionManager:
                 with src.open("a", encoding="utf-8") as f:
                     f.write(terminator + "\n".join(lines) + "\n")
             dest.unlink()
+        return displaced
 
     @staticmethod
     def _read_manifest(manifest_path: Path) -> list[str]:

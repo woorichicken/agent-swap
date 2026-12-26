@@ -124,6 +124,9 @@ SETUP_TOKEN_SCOPES = oauth.SETUP_TOKEN_SCOPES
 # instant (request hygiene; see issue #85).
 _FETCH_STAGGER_S = 0.25
 
+# Account record fields the user sets, as opposed to what a login brings.
+_USER_SETTING_KEYS = ("alias", "disabled", "threshold", "priority")
+
 # Show a "· Xm ago" age note on displayed usage older than this. Inside the
 # serve TTL the data is current by design (that is the polling cadence), so
 # an age note there would be permanent noise.
@@ -1166,6 +1169,24 @@ class ClaudeAccountSwitcher:
             )
         return creds
 
+    def _adopt_session_credential_or_abort(self, num: str, record: dict) -> None:
+        """Bring a slot's backup up to its session profile before relocating it.
+
+        Relocation rewrites the backup under the new slot key, which drops the
+        profile's own copy. The caller holds ``self.lock_file``.
+        """
+        email = record.get("email", "")
+        org_uuid = record.get("organizationUuid", "") or ""
+        adopted = self._adopt_session_credential_locked(num, email, org_uuid)
+        if adopted is None and self._session_profile_ahead(num, email, org_uuid):
+            raise ConfigError(
+                f"Account-{num} ({email}) has a session profile whose "
+                "credential has rotated past the stored backup, and it could "
+                "not be adopted into the backup; no slot was moved. Re-login "
+                f"inside the profile ('cswap run {num}', then /login), then "
+                "retry."
+            )
+
     def _swap_accounts_locked(self, first: str, second: str) -> tuple[str, str]:
         """Body of :meth:`swap_accounts`; the caller holds ``self.lock_file``.
 
@@ -1201,6 +1222,8 @@ class ClaudeAccountSwitcher:
         # under a running process.
         self._ensure_no_live_session(num_a, email_a, "--swap-accounts")
         self._ensure_no_live_session(num_b, email_b, "--swap-accounts")
+        self._adopt_session_credential_or_abort(num_a, record_a)
+        self._adopt_session_credential_or_abort(num_b, record_b)
 
         # Read both slots' backup material up front so a read failure aborts
         # before anything has been moved. Missing material reads as "" (an
@@ -1652,6 +1675,7 @@ class ClaudeAccountSwitcher:
         # Relocating backups/session under a live session-mode claude would
         # pull state out from under a running process.
         self._ensure_no_live_session(num_src, email, "--move-account")
+        self._adopt_session_credential_or_abort(num_src, record)
 
         # Read backup material up front so a read failure aborts before any
         # move. Missing material reads as "" (api-key or never-backed-up
@@ -3243,18 +3267,27 @@ class ClaudeAccountSwitcher:
           Checked after the generation test, so a profile provably on the
           backup's generation still answers False with its identity gone.
         """
+        with FileLock(self.lock_file):
+            return self._adopt_session_credential_locked(
+                account_num, email, org_uuid
+            )
+
+    def _adopt_session_credential_locked(
+        self, account_num: str, email: str, org_uuid: str
+    ) -> bool | None:
+        """Body of :meth:`_adopt_session_credential`; the caller holds
+        ``self.lock_file``."""
         from claude_swap.session import profile_is_quiescent, read_session_identity
 
         session_dir = self._session_dir(account_num, email)
-        with FileLock(self.lock_file):
-            if not profile_is_quiescent(session_dir):
-                return None
-            profile = self._session_profile_ahead(account_num, email, org_uuid)
-            if profile is None:
-                return False
-            if read_session_identity(session_dir) is None:
-                return None
-            self._store._write_account_credentials(account_num, email, profile)
+        if not profile_is_quiescent(session_dir):
+            return None
+        profile = self._session_profile_ahead(account_num, email, org_uuid)
+        if profile is None:
+            return False
+        if read_session_identity(session_dir) is None:
+            return None
+        self._store._write_account_credentials(account_num, email, profile)
         self._logger.info(
             f"Adopted account {account_num}'s session profile credential "
             "into its backup"
@@ -3704,6 +3737,13 @@ class ClaudeAccountSwitcher:
                 "'cswap add-token sk-ant-...' instead of 'cswap add'."
             )
 
+    @classmethod
+    def _user_settings_of(cls, data: dict, email: str, org_uuid: str) -> dict:
+        """What the user set on an account, from whichever slot holds it."""
+        slot = cls._find_account_slot(data, email, org_uuid)
+        record = data["accounts"][slot] if slot else {}
+        return {key: record[key] for key in _USER_SETTING_KEYS if key in record}
+
     def _reject_cross_kind_collision(self, email: str, is_api_key: bool) -> None:
         """Reject registering a token whose (email, personal-org) already exists as
         the *other* kind.
@@ -4028,18 +4068,12 @@ class ClaudeAccountSwitcher:
         else:
             account_num = str(self._get_next_account_number())
 
-        # Capture any alias to carry forward before destructive cleanup below
-        # deletes the old record (same account moving slots, or refreshing in place).
-        existing_alias = None
-        if slot is not None:
-            prior = data.get("accounts", {}).get(account_num) or {}
-            if (
-                prior.get("email") == current_email
-                and prior.get("organizationUuid", "") == current_org_uuid
-            ):
-                existing_alias = prior.get("alias")
-            if migrate_from:
-                existing_alias = data["accounts"][migrate_from].get("alias") or existing_alias
+        # Read before the cleanup below deletes the old record.
+        user_settings = (
+            self._user_settings_of(data, current_email, current_org_uuid)
+            if slot is not None
+            else {}
+        )
 
         if alias is not None:
             conflict = self._alias_in_use(alias, exclude_num=account_num)
@@ -4112,10 +4146,10 @@ class ClaudeAccountSwitcher:
             "organizationUuid": organization_uuid,
             "organizationName": organization_name,
             "added": get_timestamp(),
+            **user_settings,
         }
-        carried_alias = alias if alias is not None else existing_alias
-        if carried_alias:
-            data["accounts"][account_num]["alias"] = carried_alias
+        if alias is not None:
+            data["accounts"][account_num]["alias"] = alias
         if int(account_num) not in data["sequence"]:
             data["sequence"].append(int(account_num))
             data["sequence"].sort()
@@ -4186,6 +4220,15 @@ class ClaudeAccountSwitcher:
                 slot = self._get_next_account_number()
             label = "api-key" if is_api_key else "setup-token"
             email = f"{label}-{slot}@token.local"
+            holder = self._find_account_slot(
+                self._get_sequence_data() or {}, email, ""
+            )
+            if holder not in (None, str(slot)):
+                raise ConfigError(
+                    f"The default name for slot {slot} ({email}) already belongs "
+                    f"to Account-{holder}. Nothing was changed. Name the new "
+                    "account with --email."
+                )
 
         # Don't silently overwrite/convert an existing account of the other kind:
         # identity is matched on (email, org) only, so an api-key and an OAuth
@@ -4286,6 +4329,11 @@ class ClaudeAccountSwitcher:
         else:
             account_num = str(self._get_next_account_number())
 
+        # Read before the cleanup below deletes the old record.
+        user_settings = (
+            self._user_settings_of(data, email, "") if slot is not None else {}
+        )
+
         if displace_slot:
             d_num, d_email, d_org = displace_slot
             self._delete_account_files(d_num, d_email)
@@ -4320,6 +4368,7 @@ class ClaudeAccountSwitcher:
             "organizationUuid": "",
             "organizationName": "",
             "added": get_timestamp(),
+            **user_settings,
         }
         if is_api_key:
             record["kind"] = "api_key"

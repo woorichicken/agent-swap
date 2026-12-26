@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from claude_swap.exceptions import ConfigError
 from claude_swap.mappings import MappingStore, normalize_path
 
 
@@ -202,3 +205,47 @@ def test_write_interrupted_mid_write_leaves_no_temp(tmp_path: Path, monkeypatch)
     assert not list(store.path.parent.glob("*.tmp"))
     # The previous content survived the interrupted write.
     assert '"seed"' in store.path.read_text(encoding="utf-8")
+
+
+UNREADABLE_TABLES = pytest.mark.parametrize(
+    "content",
+    [b'{"mappings": {"/a": ', b"\xff\xfe{}", b"[]", b'{"mappings": []}'],
+    ids=["torn", "undecodable", "not-an-object", "mappings-not-an-object"],
+)
+
+
+@UNREADABLE_TABLES
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda store, path: store.set(path, "a@example.com", ""),
+        lambda store, path: store.remove(path),
+    ],
+    ids=["set", "remove"],
+)
+def test_change_refuses_a_table_it_cannot_read(tmp_path: Path, content, change):
+    store = MappingStore(tmp_path)
+    store.path.write_bytes(content)
+
+    with pytest.raises(ConfigError, match="fix or delete it"):
+        change(store, tmp_path)
+
+    assert store.path.read_bytes() == content
+
+
+@UNREADABLE_TABLES
+def test_control_pruning_leaves_an_unreadable_table_alone(tmp_path: Path, content):
+    """Removing an account must not fail over a table it only tidies."""
+    store = MappingStore(tmp_path)
+    store.path.write_bytes(content)
+
+    assert store.prune_account("a@example.com", "") == 0
+    assert store.path.read_bytes() == content
+
+
+def test_control_set_keeps_the_other_mappings(tmp_path: Path):
+    store = MappingStore(tmp_path)
+    store.set(tmp_path / "one", "a@example.com", "")
+    store.set(tmp_path / "two", "b@example.com", "")
+
+    assert len(store.load()) == 2
