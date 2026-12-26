@@ -1,0 +1,10 @@
+{
+  "id": "agent-swap",
+  "name": "agent-swap",
+  "version": "0.1.0",
+  "description": "Show usage from the aswap command installed on this Mac.",
+  "requires": { "climanager": ">=1.65.0" },
+  "server": "climanager-usage.mjs",
+  "usage": { "title": "agent-swap" },
+  "network": []
+}

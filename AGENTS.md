@@ -44,3 +44,10 @@ Before proposing a new mechanism for another agent (Codex, BytePlus, ...), read 
 ## Installed copy
 
 `uv tool install --force --reinstall "agent-swap[menubar] @ file://<path>"` makes the menu bar (`com.cswap.menubar`) run from `<path>`. Before removing a worktree that was installed this way, reinstall from the main checkout, then `launchctl kickstart -k gui/$(id -u)/com.cswap.menubar`.
+
+## CLI Manager usage plugin
+
+- CLI Manager 1.65+ reads `usage.read` from `climanager-usage.mjs`. Keep the root manifest and server standalone. Use the installed `aswap list --json` through the login shell, with the usual per-account polling policy. The server shares one read and waits 60 seconds after it finishes before starting another. Codex and Muse run on each uncached list call.
+- Keep accounts with a non-ok status in the list even when they have no windows. Cap usage at 100% and omit negative or nonnumeric readings.
+- After 12 seconds, reply while the read continues for up to 45 seconds total. At that deadline or after a failure, reuse the last success with its original `readAt` for up to 30 minutes after it finished. Check its age on every request, including during the 60-second wait. A worker owns the login shell and handles a lost server connection. On shutdown or timeout it checks PID, parent PID and start time twice before stopping descendants, including those in separate sessions.
+- Run `node --test tests/climanager-usage.test.mjs` with Node 22. The tests supply a temporary home, login shell and fake `aswap`.
