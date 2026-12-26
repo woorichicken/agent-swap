@@ -2452,6 +2452,14 @@ class ClaudeAccountSwitcher:
         """Public wrapper: PIDs of live ``cswap run`` sessions for a slot."""
         return self._live_session_pids(account_num, email)
 
+    def session_login_is_newer(self, account_num: str, email: str) -> bool:
+        """Whether a slot's session profile holds a newer login than its backup.
+
+        :meth:`switch_to` refuses such a slot while its session is live.
+        """
+        org_uuid = self.account_identity(account_num)["organizationUuid"]
+        return self._session_profile_ahead(account_num, email, org_uuid) is not None
+
     def persist_backup_credentials(
         self, account_num: str, email: str, credentials: str
     ) -> None:
