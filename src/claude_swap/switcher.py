@@ -379,6 +379,10 @@ def _rewrites_account_list(method):
     return with_lock
 
 
+# A refresh POST is bounded at 10 s; leave room for its store write.
+REFRESH_WAIT_TIMEOUT = 15.0
+
+
 class ClaudeAccountSwitcher:
     """Multi-account switcher for Claude Code."""
 
@@ -7424,7 +7428,17 @@ class ClaudeAccountSwitcher:
             account_num, email
         )
         if creds:
-            return creds
+            try:
+                return (
+                    self._adopt_stashed_successor(account_num, email, creds)
+                    or creds
+                )
+            except CredentialReadError as e:
+                self._logger.warning(
+                    "Could not look for a newer login of account %s: %s",
+                    account_num, e,
+                )
+                return creds
         if unreadable:
             # The backup may exist but the Keychain cannot be read right now
             # (locked / non-GUI session) — a re-add would needlessly burn the
@@ -7593,7 +7607,14 @@ class ClaudeAccountSwitcher:
         # ~/.claude.json.lock likewise keeps the oauthAccount splice from
         # interleaving with Claude Code's own config writes. Everything under
         # here is local I/O — no network while locks are held.
-        with FileLock(self.lock_file), claude_credentials_lock(), claude_config_lock():
+        # The target's consume lock comes first, as in a refresh: a switch
+        # that lands mid-refresh waits, then installs the renewed login.
+        with (
+            self._no_refresh_in_flight(target_account, wait=REFRESH_WAIT_TIMEOUT),
+            FileLock(self.lock_file),
+            claude_credentials_lock(),
+            claude_config_lock(),
+        ):
             data = self._get_sequence_data()
             active_account = data.get("activeAccountNumber")
             current_account = str(active_account) if active_account is not None else None
