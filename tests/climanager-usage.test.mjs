@@ -11,14 +11,27 @@ import { fileURLToPath } from 'node:url'
 
 const manifest = () => JSON.parse(readFileSync(new URL('../climanager-plugin.json', import.meta.url), 'utf8'))
 
-function start(t, data, script = '/bin/cat "$HOME/result"', args = []) {
+function start(t, data, script = '/bin/cat "$HOME/result"', args = [], clock = false) {
   const entry = new URL('../' + manifest().server, import.meta.url)
   const dir = mkdtempSync(join(tmpdir(), 'aswap-climanager-'))
   const shell = join(dir, 'login')
   writeFileSync(shell, '#!/bin/sh\n[ "$1" = -l ] && [ "$2" = -c ] || exit 1\nexec /bin/sh -c "$3"', { mode: 0o700 })
   writeFileSync(join(dir, 'aswap'), '#!/bin/sh\necho "$@" >> "$HOME/calls"\n' + script, { mode: 0o700 })
   writeFileSync(join(dir, 'result'), JSON.stringify(data))
-  const child = spawn(process.execPath, [fileURLToPath(entry), ...args], { env: { SHELL: shell, PATH: dir, HOME: dir, NODE: process.execPath } })
+  const env = { SHELL: shell, PATH: dir, HOME: dir, NODE: process.execPath }
+  if (clock) {
+    const setup = join(dir, 'clock.cjs')
+    writeFileSync(setup, `
+      const { readFileSync } = require('node:fs')
+      global.Date = class extends Date {
+        static now() { return Number(readFileSync(process.env.HOME + '/now', 'utf8')) }
+        constructor(...args) { super(...(args.length ? args : [Date.now()])) }
+      }
+    `)
+    writeFileSync(join(dir, 'now'), String(startTime))
+    env.NODE_OPTIONS = '--require "' + setup + '"'
+  }
+  const child = spawn(process.execPath, [fileURLToPath(entry), ...args], { env })
   const closed = once(child, 'close')
   const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   let stderr = ''
@@ -241,3 +254,46 @@ for (const end of ['limit', 'stdin', 'SIGTERM', 'SIGKILL']) {
     assert.equal(alive(unrelated.pid), true)
   })
 }
+
+const startTime = Date.parse('2035-01-01T00:00:00Z')
+const minute = 60_000
+const snapshot = { schemaVersion: 1, accounts: [{ alias: 'team', usage: { sevenDay } }] }
+
+function setClock(server, elapsed) {
+  writeFileSync(join(server.dir, 'now'), String(startTime + elapsed))
+}
+
+test('M2 cache: five-minute reads of a consistently slow command keep the previous readAt', { timeout: 15000 }, async t => {
+  const server = start(t, snapshot, '/bin/sleep 1; /bin/cat "$HOME/result"', shortLimits, true)
+  const observed = []
+  for (let i = 0; i < 3; i++) {
+    setClock(server, i * 5 * minute)
+    server.send(i + 1)
+    const reply = await server.receive()
+    observed.push(reply.error ? 'error' : reply.result.readAt)
+    await delay(2500)
+  }
+  assert.equal(server.calls(), 'list --json\n'.repeat(3))
+  assert.deepEqual(observed, ['error', new Date(startTime).toISOString(), new Date(startTime + 5 * minute).toISOString()])
+  setClock(server, 40 * minute + 1)
+  server.send(4)
+  assert.ok((await server.receive()).error?.message)
+})
+
+test('M2 cache: failure reuses the last success for at most 30 minutes, even within the failure cache', { timeout: 10000 }, async t => {
+  const server = start(t, snapshot, '/bin/cat "$HOME/result"', ['--test-limits', '2000', '2500'], true)
+  server.send(1)
+  const first = await server.receive()
+  assert.equal(first.result.readAt, new Date(startTime).toISOString())
+  writeFileSync(join(server.dir, 'result'), 'invalid')
+  setClock(server, 30 * minute - 30_000)
+  server.send(2)
+  assert.deepEqual(await server.receive(), { id: 2, result: first.result })
+  setClock(server, 30 * minute - 1)
+  server.send(3)
+  assert.deepEqual(await server.receive(), { id: 3, result: first.result })
+  setClock(server, 30 * minute + 1)
+  server.send(4)
+  assert.ok((await server.receive()).error?.message)
+  assert.equal(server.calls(), 'list --json\n'.repeat(2))
+})

@@ -171,28 +171,38 @@ function collectUsage(limitMs) {
 function serve(replyMs, limitMs) {
   let worker
   let pending
-  let cached
-  let expiresAt = 0
+  let lastSuccess
+  let reuseUntil = 0
+  let nextRead = 0
   let closing = false
 
-  function readUsage() {
-    if (worker) return pending
-    if (Date.now() < expiresAt) return cached
+  function startRead() {
     worker = fork(fileURLToPath(import.meta.url), ['--collect', String(limitMs)], { silent: true, execArgv: [] })
     pending = new Promise(resolve => {
-      const deadline = setTimeout(() => resolve(FAILURE), replyMs).unref()
-      let reply = FAILURE
+      const deadline = setTimeout(resolve, replyMs).unref()
+      let reply
       worker.once('message', value => { reply = value })
-      worker.once('error', () => resolve(FAILURE))
-      worker.once('close', () => {
+      worker.once('error', () => resolve())
+      worker.once('close', code => {
         clearTimeout(deadline)
         worker = undefined
-        expiresAt = Date.now() + 60_000
-        cached = reply
-        resolve(reply)
+        const finishedAt = Date.now()
+        nextRead = finishedAt + 60_000
+        if (code === 0 && reply?.result) {
+          lastSuccess = reply
+          reuseUntil = finishedAt + 30 * 60_000
+        }
+        resolve()
       })
     })
-    return pending
+  }
+
+  async function readUsage() {
+    if (!worker && Date.now() >= nextRead) startRead()
+    if (worker) await pending
+    if (lastSuccess && Date.now() <= reuseUntil) return lastSuccess
+    lastSuccess = undefined
+    return FAILURE
   }
 
   const input = createInterface({ input: process.stdin })
