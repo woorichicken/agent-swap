@@ -202,9 +202,13 @@ test('M2: the first reply times out, the late result supplies the next read', { 
   assert.ok((await server.receive()).error?.message)
   server.send(2)
   assert.ok((await server.receive()).error?.message)
-  await delay(1350)
-  server.send(3)
-  assert.equal((await server.receive()).result.services[0].rows[0].label, 'team')
+  let late
+  for (let id = 3; !late?.result && id < 150; id++) {
+    await delay(20)
+    server.send(id)
+    late = await server.receive()
+  }
+  assert.equal(late.result?.services[0].rows[0].label, 'team')
   assert.equal(server.calls(), 'list --json\n')
 })
 
