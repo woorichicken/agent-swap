@@ -306,6 +306,23 @@ def merge_shared_credential_fields(
     return json.dumps(composed)
 
 
+def holds_no_login(credentials: str) -> bool:
+    """Whether a live credential object carries no account login.
+
+    Claude Code empties both tokens in place when a refresh is rejected, and
+    leaves only the machine-shared keys behind after a logout.
+    """
+    data = _credential_object(credentials)
+    if data is None:
+        return False
+    if "claudeAiOauth" not in data:
+        return data.keys() <= SHARED_CREDENTIAL_KEYS
+    login = data["claudeAiOauth"]
+    return not isinstance(login, dict) or not (
+        login.get("accessToken") or login.get("refreshToken")
+    )
+
+
 def approved_form(api_key: str) -> str:
     """The value Claude Code stores in ``customApiKeyResponses.approved``.
 
@@ -377,6 +394,9 @@ class CredentialStore:
         # flag above can stand in for it.
         self._residual_verdict: bool | None = None
         self._last_active_credentials_backend: str | None = None
+        # The last API-key write left an older key in the Keychain, which
+        # Claude Code reads before the new one.
+        self._previous_key_remains: bool = False
         # Per-slot cache for DISPLAY reads of backup Keychain items (see
         # `_kc_read_backup`): (num, email) -> (value or "", monotonic read_at).
         # The lock guards dict and epoch; the epoch voids fills that raced a
@@ -700,7 +720,9 @@ class CredentialStore:
                 # and sent the user to a re-login that cannot help.
                 return ActiveCredentials(None, keychain_failed, keychain_failed)
             if text.strip():
-                return ActiveCredentials(text, False, keychain_failed)
+                # MCP logins alone are not the live login; see step 1.
+                key = "" if _has_claude_ai_oauth(text) else self._read_managed_key()
+                return ActiveCredentials(key or text, False, keychain_failed)
 
         # 3. Managed API key (Keychain "Claude Code" on macOS, then primaryApiKey).
         key = self._read_managed_key()
@@ -841,6 +863,7 @@ class CredentialStore:
         Raises:
             CredentialWriteError: If writing credentials fails.
         """
+        self._previous_key_remains = False
         if looks_like_api_key(credentials):
             self._write_managed_credentials(credentials.strip())
         else:
@@ -938,14 +961,26 @@ class CredentialStore:
             # before ``primaryApiKey``. Pin file mode so a cooldown re-probe can't
             # read that residual over the fresh fallback value.
             #
-            # ``residual_cleared=False``: the item that would shadow here is the
-            # MANAGED one, and nothing deleted it — ``_clear_oauth_credential``
-            # above removes the OAuth item, a different service. Unverified, so
-            # the conservative verdict is the true one.
+            # ``residual_cleared=False`` even after the delete below: the
+            # verdict covers the OAuth item too, whose delete is unobserved.
+            self._previous_key_remains = not self._delete_managed_keychain_item()
             self._pin_file_mode(residual_cleared=False)
         self._last_active_credentials_backend = (
             "keychain" if wrote_to_keychain else "file"
         )
+
+    def _delete_managed_keychain_item(self) -> bool:
+        """Best-effort delete of the managed-key item; False if one remains."""
+        account = macos_keychain.keychain_account_name()
+        try:
+            macos_keychain.delete_password(
+                CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE, account
+            )
+        except Exception:
+            return not macos_keychain.item_exists(
+                CLAUDE_CODE_MANAGED_KEYCHAIN_SERVICE, account
+            )
+        return True
 
     def _clear_managed_key(self) -> None:
         """Clear any active managed API key (Claude Code ``removeApiKey`` semantics).
