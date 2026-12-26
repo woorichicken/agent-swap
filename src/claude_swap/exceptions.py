@@ -25,6 +25,16 @@ class CredentialWriteError(CredentialError):
     pass
 
 
+class CredentialPartlyWrittenError(CredentialWriteError):
+    """The new API key reached the Keychain but the config update failed.
+
+    Unlike other write errors, the live login has changed: the caller must put
+    the previous one back.
+    """
+
+    pass
+
+
 class ConfigError(ClaudeSwitchError):
     """Error related to configuration operations."""
 

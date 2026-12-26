@@ -605,17 +605,9 @@ class SessionManager:
             # for the account that is already the active default login —
             # two copies of one account can drift if the server rotates the
             # refresh token.
-            current = self.switcher._get_current_account()
-            if current is not None and current == (email, org_uuid):
+            if self.switcher._get_current_account() == (email, org_uuid):
                 if require_session:
-                    raise SessionError(
-                        f"Account-{account_num} ({email}) is the active default "
-                        "login, so this launch would run plain claude on the "
-                        "default login rather than in a session profile (a "
-                        "second copy of the active credential would drift). "
-                        "Switch the default login to another account first, "
-                        "or run `claude` directly."
-                    )
+                    self._refuse_default_login(account_num, email)
                 print(
                     dimmed(
                         f"Account-{account_num} ({email}) is already the active "
@@ -635,6 +627,14 @@ class SessionManager:
             identifier, share, share_history
         )
 
+        if require_session and not config_dir_preset:
+            # A switch may have landed since the check above; under the lock
+            # none can be half way through.
+            with FileLock(self.switcher.lock_file, timeout=_BOOTSTRAP_LOCK_TIMEOUT):
+                current = self.switcher._get_current_account()
+            if current == (email, org_uuid):
+                self._refuse_default_login(account_num, email)
+
         print(
             f"{accent('Launching')} Account-{account_num} ({email}) "
             f"{muted('[session mode]')}"
@@ -644,6 +644,17 @@ class SessionManager:
         }
         env["CLAUDE_CONFIG_DIR"] = str(session_dir)
         self._exec(claude_bin, claude_args, env=env)
+
+    @staticmethod
+    def _refuse_default_login(account_num: str, email: str) -> NoReturn:
+        raise SessionError(
+            f"Account-{account_num} ({email}) is the active default "
+            "login, so this launch would run plain claude on the "
+            "default login rather than in a session profile (a "
+            "second copy of the active credential would drift). "
+            "Switch the default login to another account first, "
+            "or run `claude` directly."
+        )
 
     def exec_default(self, claude_args: list[str]) -> NoReturn:
         """Launch plain Claude Code with the current default login.
@@ -715,6 +726,9 @@ class SessionManager:
         if not stale and self._is_session_valid(session_dir, email, org_uuid):
             self._sync_sharing(session_dir, share, share_history)
             return session_dir, account_num, email
+
+        retry = f"'cswap run {account_num}'"
+        self.switcher._ensure_no_live_session(account_num, email, retry)
 
         # One refresh so the profile starts with a fresh access token —
         # BEFORE the bootstrap lock (the gate takes the same non-reentrant
@@ -818,6 +832,7 @@ class SessionManager:
                 self._sync_sharing(session_dir, share, share_history)
                 return session_dir, account_num, email
 
+            self.switcher._ensure_no_live_session(account_num, email, retry)
             self._bootstrap(session_dir, account_num, email, org_uuid)
             self._sync_sharing(session_dir, share, share_history)
 
@@ -846,7 +861,8 @@ class SessionManager:
                     f"`claude` is on PATH, then retry."
                 )
             if verdict != "valid":
-                self._cleanup_failed_session(session_dir)
+                if profile_is_quiescent(session_dir):
+                    self._cleanup_failed_session(session_dir)
                 raise SessionError(
                     f"Session profile for Account-{account_num} ({email}) failed "
                     f"validation. Log in with that account and re-add it: "

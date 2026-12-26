@@ -19,6 +19,7 @@ from claude_swap import agent_usage, macos_keychain
 from claude_swap.exceptions import (
     AccountNotFoundError,
     ConfigError,
+    CredentialPartlyWrittenError,
     CredentialReadError,
     LockError,
     SessionError,
@@ -348,6 +349,11 @@ def _sweep_legacy_keyring(usernames: list[str], removed_items: list[str]) -> Non
 
 
 
+
+
+CONFIG_KEYS_A_SWITCH_WRITES = frozenset(
+    {"oauthAccount", "customApiKeyResponses", "primaryApiKey"}
+)
 
 
 class ClaudeAccountSwitcher:
@@ -780,6 +786,17 @@ class ClaudeAccountSwitcher:
         # and would answer for a login that is not the one being added.
         key = (self._read_json(get_global_config_path()) or {}).get("primaryApiKey")
         return key if isinstance(key, str) else ""
+
+    def _remove_new_config(self, config_path: Path, activated: dict) -> None:
+        """Delete the config a failed switch created where there was none.
+
+        One that holds more than the switch writes is Claude Code's by now.
+        """
+        made = self._read_json(config_path)
+        if made is not None and (
+            made == activated or made.keys() <= CONFIG_KEYS_A_SWITCH_WRITES
+        ):
+            config_path.unlink()
 
     def _write_credentials(self, credentials: str) -> None:
         self._store._write_credentials(credentials)
@@ -6903,7 +6920,8 @@ class ClaudeAccountSwitcher:
           poisoning). Preserved in a safety copy, never written into any
           slot: identity proves ownership, not generation freshness.
         - ``"foreign-synced"`` — resolved to another managed slot whose
-          stored backup already holds this exact lineage; nothing needs
+          stored backup already holds this exact lineage, or unresolved but
+          held by another slot's backup (``_classify_by_other_backups``); nothing needs
           preserving, nothing may be written.
         - ``"wiped"``          — an OAuth blob whose token fields are all
           empty: Claude Code's ``invalid_grant`` reaction empties
@@ -6958,7 +6976,9 @@ class ClaudeAccountSwitcher:
                 )
             ) is False:
                 return ("known-foreign", None)
-            return ("unresolved", None)
+            return self._classify_by_other_backups(
+                current_account, original_creds, data
+            )
         r_email = resolved.get("email") or ""
         r_org = resolved.get("organizationUuid") or ""
         r_uuid = (resolved.get("uuid") or "").strip()
@@ -7004,7 +7024,9 @@ class ClaudeAccountSwitcher:
             # any other oracle degradation, not preserve-and-skip.
             if r_email and resolved.get("organizationUuid") is not None:
                 return ("alien", None)
-            return ("unresolved", None)
+            return self._classify_by_other_backups(
+                current_account, original_creds, data
+            )
         # A cross-slot attribution must be uuid-positive: an email+org match
         # against a slot with no recorded uuid (add-token placeholder) is not
         # evidence enough to name that slot in user output — treat as alien.
@@ -7022,6 +7044,30 @@ class ClaudeAccountSwitcher:
         ):
             return ("foreign-synced", slot)
         return ("foreign", slot)
+
+    def _classify_by_other_backups(
+        self, current_account: str, live: str, data: dict
+    ) -> tuple[str, str | None]:
+        """``"foreign-synced"`` when another slot's backup holds this login,
+        else ``"unresolved"``.
+
+        A switch killed between its credential and config writes leaves exactly
+        that state, and an API key or setup-token has no profile to resolve.
+        """
+        fingerprint = oauth.credential_fingerprint(live)
+        access_fingerprint = oauth.access_token_fingerprint(live)
+        for num, account in data.get("accounts", {}).items():
+            if num == current_account:
+                continue
+            backup = self._read_account_credentials(num, account.get("email", ""))
+            if not backup:
+                continue
+            if oauth.credential_fingerprint(backup) == fingerprint or (
+                access_fingerprint is not None
+                and oauth.access_token_fingerprint(backup) == access_fingerprint
+            ):
+                return ("foreign-synced", num)
+        return ("unresolved", None)
 
     def _stash_live_credential(
         self,
@@ -7374,12 +7420,17 @@ class ClaudeAccountSwitcher:
 
                 creds_written = False
                 config_written = False
+                writing = "credentials"
                 try:
-                    self._write_credentials(
-                        self._prepare_credentials_for_activation(
-                            target_creds, rollback_creds
+                    try:
+                        self._write_credentials(
+                            self._prepare_credentials_for_activation(
+                                target_creds, rollback_creds
+                            )
                         )
-                    )
+                    except CredentialPartlyWrittenError:
+                        creds_written = True
+                        raise
                     creds_written = True
 
                     # Mirror the normal switch path: preserve existing local
@@ -7403,6 +7454,7 @@ class ClaudeAccountSwitcher:
                     # `_get_current_account()` None. So keep upstream's
                     # behaviour and stop it being LOSSY: the bytes survive next
                     # to the config, named, and the switch still lands.
+                    writing = "config"
                     existing_config = (
                         self._read_json(config_path) if config_path.exists() else None
                     )
@@ -7423,10 +7475,30 @@ class ClaudeAccountSwitcher:
                         self._write_json(config_path, target_config_data)
                     config_written = True
 
+                    writing = "sequence"
                     data["activeAccountNumber"] = int(target_account)
                     data["lastUpdated"] = get_timestamp()
                     self._write_json(self.sequence_file, data)
-                except Exception:
+                except (Exception, KeyboardInterrupt) as error:
+                    if isinstance(error, KeyboardInterrupt):
+                        # The write it landed in may have reached the disk.
+                        creds_written = True
+                        config_written = writing != "credentials"
+                        if writing == "sequence":
+                            data["activeAccountNumber"] = active_account
+                            try:
+                                self._write_json(self.sequence_file, data)
+                            except Exception as e:
+                                self._logger.error(
+                                    f"Failed to rollback the active account: {e}"
+                                )
+                    if rollback_config_text is None and creds_written:
+                        try:
+                            self._remove_new_config(config_path, target_config_data)
+                        except Exception as e:
+                            self._logger.error(
+                                f"Failed to remove the new config: {e}"
+                            )
                     if config_written and rollback_config_text is not None:
                         try:
                             # By rename, never in place: a running Claude Code
@@ -7437,9 +7509,12 @@ class ClaudeAccountSwitcher:
                             self._logger.error(
                                 f"Failed to rollback config: {e}"
                             )
-                    if creds_written and rollback_creds is not None:
+                    if creds_written:
                         try:
-                            self._write_credentials(rollback_creds)
+                            if rollback_creds:
+                                self._write_credentials(rollback_creds)
+                            else:
+                                self._store._withdraw_credentials(target_creds)
                         except Exception as e:
                             self._logger.error(
                                 f"Failed to rollback credentials: {e}"
@@ -7651,11 +7726,16 @@ class ClaudeAccountSwitcher:
                     )
 
                 # Step 3: Activate target account - credentials
-                self._write_credentials(
-                    self._prepare_credentials_for_activation(
-                        target_creds, original_creds
+                transaction.begin_step("credentials_written")
+                try:
+                    self._write_credentials(
+                        self._prepare_credentials_for_activation(
+                            target_creds, original_creds
+                        )
                     )
-                )
+                except CredentialPartlyWrittenError:
+                    transaction.record_step("credentials_written")
+                    raise
                 transaction.record_step("credentials_written")
                 self._logger.info("Wrote target credentials")
 
@@ -7674,6 +7754,7 @@ class ClaudeAccountSwitcher:
                 # assignment` with no salvage copy, losing the user's torn
                 # config for good. Absent/unreadable both fall to the same
                 # salvage-then-replace the direct-activation branch uses.
+                transaction.begin_step("config_written")
                 current_config_data = self._read_json(config_path)
                 if current_config_data is not None:
                     current_config_data["oauthAccount"] = oauth_section
@@ -7688,6 +7769,7 @@ class ClaudeAccountSwitcher:
                 self._logger.info("Updated config file")
 
                 # Step 5: Update sequence state
+                transaction.begin_step("sequence_updated")
                 data["activeAccountNumber"] = int(target_account)
                 data["lastUpdated"] = get_timestamp()
                 self._write_json(self.sequence_file, data)
@@ -7696,6 +7778,15 @@ class ClaudeAccountSwitcher:
                 self._logger.info(
                     f"Switched from account {current_account} to {target_account}"
                 )
+
+            except KeyboardInterrupt:
+                self._logger.error("Switch interrupted, attempting rollback")
+                if not transaction.rollback_interrupted(self) and emit_output:
+                    warning(
+                        "The switch was interrupted and could not be fully "
+                        "undone. Manual recovery may be needed."
+                    )
+                raise
 
             except Exception as e:
                 self._logger.error(f"Switch failed: {e}, attempting rollback")
