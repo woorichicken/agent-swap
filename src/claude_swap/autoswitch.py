@@ -1028,10 +1028,11 @@ class AutoSwitchEngine:
         per-tick cost is one ``switchable_account_numbers()`` read, which
         ``_tick_inner`` already performs for candidate construction.
         """
+        threshold = self._min_effective_threshold(thresholds)
+        if self._stop.is_set():
+            return  # the pin now belongs to the engine or screen that took over
         self.switcher.set_poll_policy_inputs(
-            self._min_effective_threshold(thresholds),
-            self.settings.weekly_threshold,
-            self._models,
+            threshold, self.settings.weekly_threshold, self._models
         )
 
     def _load_health_counters(self, state: dict, current: str) -> None:
@@ -2529,6 +2530,8 @@ class AutoSwitchEngine:
         # switch path (cswap FileLock + Claude Code locks) never takes the
         # state lock.
         with self._state_lock():
+            if self._stop.is_set():
+                return TickOutcome.NO_ACTION
             state = self._read_state()
             if trigger in ("proactive", "consume-first", "priority") and self._in_cooldown(state):
                 self._emit(NoSwitchEvent(reason="cooldown"))

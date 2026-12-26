@@ -139,6 +139,24 @@ class FakeSwitcher:
     def current_account_number(self) -> str | None:
         return self.active
 
+    def account_identity(self, account_num: str) -> dict:
+        acc = next((a for a in self._accounts if a.number == str(account_num)), None)
+        return {
+            "email": acc.email if acc else "",
+            "organizationUuid": acc.org_uuid if acc else "",
+            "uuid": "",
+        }
+
+    def exchange_numbers(self, first: str, second: str) -> None:
+        """What ``cswap swap`` in a terminal does to the roster."""
+        numbers = {first: second, second: first}
+        moved = [
+            dataclasses.replace(a, number=numbers.get(a.number, a.number))
+            for a in self._accounts
+        ]
+        self._accounts = sorted(moved, key=lambda a: int(a.number))
+        self.active = next((a.number for a in moved if a.is_active), None)
+
     def switch_to(
         self, identifier: str, json_output: bool = False, force: bool = False
     ) -> dict:
@@ -1112,6 +1130,52 @@ class TestDashboard:
             await settle(pilot)
             assert not any(call[0] == "add_token" for call in fake.calls)
 
+    async def _submit_token_for_slot_2(self, app, pilot):
+        from textual.widgets import Input
+
+        app.action_add_token()
+        await pilot.pause()
+        app.screen.query_one("#token", Input).value = "sk-ant-oat01-test"
+        app.screen.query_one("#slot", Input).value = "2"
+        await pilot.click("#add")
+        await pilot.pause()
+
+    async def test_add_token_asks_first_when_the_list_never_loaded(self, tmp_path):
+        from claude_swap.tui.modals import ConfirmModal
+
+        fake = FakeSwitcher([make_account(1, active=True), make_account(2)], tmp_path)
+
+        def unreadable(fetch=None):
+            raise RuntimeError("list unreadable")
+
+        fake.accounts_snapshot = unreadable
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await settle(pilot)
+            assert app.snapshot is None
+            await self._submit_token_for_slot_2(app, pilot)
+
+            assert not any(call[0] == "add_token" for call in fake.calls)
+            assert isinstance(app.screen, ConfirmModal)
+            await pilot.press("y")
+            await settle(pilot)
+            assert ("add_token", "sk-ant-oat01-test", None, 2, True) in fake.calls
+
+    async def test_add_token_asks_first_when_the_slot_filled_after_the_list(
+        self, tmp_path
+    ):
+        from claude_swap.tui.modals import ConfirmModal
+
+        fake = FakeSwitcher([make_account(1, active=True)], tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await settle(pilot)
+            fake._accounts.append(make_account(2))
+            await self._submit_token_for_slot_2(app, pilot)
+
+            assert isinstance(app.screen, ConfirmModal)
+            assert not any(call[0] == "add_token" for call in fake.calls)
+
     async def test_empty_state_hint_in_panel(self, tmp_path):
         fake = FakeSwitcher([], tmp_path)
         app = make_app(fake)
@@ -1126,6 +1190,113 @@ class TestDashboard:
         from claude_swap.tui.app import CswapApp
 
         assert CswapApp.ENABLE_COMMAND_PALETTE is False
+
+
+@pytest.mark.asyncio
+class TestRowsAfterTheNumbersMoved:
+    """A row acts on the account it shows, not on whoever holds its number now."""
+
+    def _fake(self, tmp_path):
+        return FakeSwitcher(
+            [make_account(1, active=True), make_account(2), make_account(3)], tmp_path
+        )
+
+    @pytest.mark.parametrize("snapshot_caught_up", [False, True])
+    async def test_remove_row_refuses(self, tmp_path, snapshot_caught_up):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            await menu_select(pilot, "remove-menu")
+            fake.exchange_numbers("2", "3")
+            if snapshot_caught_up:
+                app.request_refresh()
+                await settle(pilot)
+            await menu_select(pilot, "remove:2")
+            await pilot.press("y")
+            await settle(pilot)
+            assert not any(call[0] == "remove" for call in fake.calls)
+
+    async def test_disable_row_refuses(self, tmp_path):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            await menu_select(pilot, "disable-menu")
+            fake.exchange_numbers("2", "3")
+            await menu_select(pilot, "disable:2")
+            await settle(pilot)
+            assert not any(call[0] == "set_disabled" for call in fake.calls)
+
+    async def test_switch_card_refuses(self, tmp_path):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            await pilot.press("s")
+            await pilot.pause()
+            fake.exchange_numbers("2", "3")
+            await pilot.press("down", "enter")
+            await settle(pilot)
+            assert not any(call[0] == "switch_to" for call in fake.calls)
+
+
+@pytest.mark.asyncio
+class TestCursorFollowsTheAccount:
+    async def _highlight_second(self, pilot, fake, *, watch: bool):
+        await settle(pilot)
+        for key in ("w", "s") if watch else ("s",):
+            await pilot.press(key)
+            await pilot.pause()
+        await pilot.press("down")
+        await pilot.pause()
+
+    async def _roster_changes(self, pilot, change) -> None:
+        change()
+        pilot.app.request_refresh()
+        await settle(pilot)
+
+    def _fake(self, tmp_path):
+        return FakeSwitcher(
+            [make_account(1, active=True), make_account(2), make_account(3)], tmp_path
+        )
+
+    @pytest.mark.parametrize("watch", [False, True])
+    async def test_enter_acts_on_the_same_account_after_an_earlier_one_goes(
+        self, tmp_path, watch
+    ):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await self._highlight_second(pilot, fake, watch=watch)
+            await self._roster_changes(pilot, lambda: fake._accounts.pop(0))
+            await pilot.press("enter")
+            await settle(pilot)
+            assert [c for c in fake.calls if c[0] == "switch_to"] == [("switch_to", "2")]
+
+    @pytest.mark.parametrize("watch", [False, True])
+    async def test_enter_does_nothing_when_the_highlighted_account_goes(
+        self, tmp_path, watch
+    ):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await self._highlight_second(pilot, fake, watch=watch)
+            await self._roster_changes(pilot, lambda: fake._accounts.pop(1))
+            await pilot.press("enter")
+            await settle(pilot)
+            assert not any(c[0] == "switch_to" for c in fake.calls)
+
+    async def test_enter_follows_the_account_to_its_new_number(self, tmp_path):
+        fake = self._fake(tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await self._highlight_second(pilot, fake, watch=False)
+            await self._roster_changes(
+                pilot, lambda: fake.exchange_numbers("2", "3"))
+            await pilot.press("enter")
+            await settle(pilot)
+            assert [c for c in fake.calls if c[0] == "switch_to"] == [("switch_to", "3")]
 
 
 @pytest.mark.asyncio

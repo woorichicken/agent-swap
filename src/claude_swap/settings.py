@@ -488,6 +488,15 @@ def _read_raw_for_write(path: Path) -> dict:
     return raw
 
 
+def settings_readable(backup_root: Path) -> bool:
+    """False while the file exists but cannot be read, when loads give defaults."""
+    try:
+        _read_raw_for_write(settings_path(backup_root))
+    except ConfigError:
+        return False
+    return True
+
+
 def set_setting(backup_root: Path, dotted_key: str, raw_value: str):
     """Validate and persist one key for `cswap config set`; returns the value.
 

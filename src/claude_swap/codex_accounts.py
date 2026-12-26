@@ -312,10 +312,19 @@ def _capture_until_stable(live_raw: bytes) -> None:
     raise CodexAccountError("auth.json kept changing while saving it; try again")
 
 
-def switch(target: str) -> CodexSlot:
-    """Make ``target`` the live Codex login, keeping the current one's newest tokens."""
+def switch(target: str, *, expected_key: tuple[str, str] | None = None) -> CodexSlot:
+    """Make ``target`` the live Codex login, keeping the current one's newest tokens.
+
+    ``expected_key`` refuses the switch when ``target`` now holds another login.
+    """
     with _auth_lock():
-        return _switch_locked(resolve(target))
+        slot = resolve(target)
+        if expected_key is not None and slot.identity.key != expected_key:
+            raise CodexAccountError(
+                f"saved login {slot.number} is now {mask_email(slot.identity.email)}; "
+                "the list was out of date, nothing was changed"
+            )
+        return _switch_locked(slot)
 
 
 def _switch_locked(destination: CodexSlot) -> CodexSlot:
@@ -484,13 +493,16 @@ def pick_auto_target(
     return min(candidates)[1] if candidates else None
 
 
-def live_at_threshold(usage_by_number: dict[int, dict], threshold: float) -> bool:
+def live_at_threshold(usage_by_number: dict[int, dict], threshold: float) -> bool | None:
+    """Whether the live login is at the line; None when its usage was not read."""
     live = live_identity()
-    live_slot = _slot_for(live, list_slots()) if live is not None else None
+    if live is None:
+        return None
+    live_slot = _slot_for(live, list_slots())
     if live_slot is None:
         return False
     peak = _peak_percent(usage_by_number.get(live_slot.number))
-    return peak is not None and peak >= threshold
+    return None if peak is None else peak >= threshold
 
 
 def _auto_choice(

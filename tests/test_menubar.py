@@ -471,13 +471,14 @@ class _FakeEntry:
 
 
 class _FakeAcct:
-    def __init__(self, number, email, is_active, usage, alias="", disabled=False):
+    def __init__(self, number, email, is_active, usage, alias="", disabled=False, org_uuid=""):
         self.number = number
         self.email = email
         self.is_active = is_active
         self.usage = usage
         self.alias = alias
         self.disabled = disabled
+        self.org_uuid = org_uuid
 
 
 class _FakeSnap:

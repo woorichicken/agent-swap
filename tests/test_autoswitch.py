@@ -2378,6 +2378,55 @@ class TestLoopObeysThePollPlan:
         assert 0.9 * 60 <= delay <= 1.1 * 60
 
 
+class TestStopDuringATick:
+    """Turning auto-switch off while a decision is already being made."""
+
+    SWITCH_NOW = {"1": _usage(95), "2": _usage(40), "3": _usage(20)}
+
+    def _stop_during(self, harness, monkeypatch, name: str) -> None:
+        real = getattr(harness.switcher, name)
+
+        def stop_then_run(*args, **kwargs):
+            harness.engine.stop()
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(harness.switcher, name, stop_then_run)
+
+    def test_a_stop_before_the_switch_prevents_it(self, harness, monkeypatch):
+        self._stop_during(harness, monkeypatch, "live_session_pids_for")
+
+        harness.tick_with_usage(self.SWITCH_NOW)
+
+        assert harness.active_number() == 1
+        assert not any(isinstance(e, SwitchEvent) for e in harness.events)
+
+    def test_a_switch_already_started_is_finished_and_recorded(
+        self, harness, monkeypatch
+    ):
+        self._stop_during(harness, monkeypatch, "switch_to")
+
+        assert harness.tick_with_usage(self.SWITCH_NOW) is TickOutcome.SWITCHED
+
+        assert harness.active_number() == 3
+        assert harness.state()["lastSwitchTo"] == "3"
+
+    def test_a_late_tick_does_not_pin_the_session_threshold_again(
+        self, harness, monkeypatch
+    ):
+        harness.engine.apply_threshold(72.0)
+        real = harness.switcher.account_policies
+
+        def screen_closes(*args, **kwargs):
+            harness.engine.stop()
+            harness.switcher.clear_poll_policy_inputs()
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(harness.switcher, "account_policies", screen_closes)
+        harness.tick_with_usage({"1": _usage(10), "2": _usage(10), "3": _usage(10)})
+
+        assert harness.switcher._poll_inputs_override is None
+
+
 class TestSessionThreshold:
     """apply_threshold(): the TUI's session-only, mid-run override."""
 

@@ -448,12 +448,14 @@ class AccountItem(ListItem):
 
     def __init__(self, acc: AccountSnapshot) -> None:
         super().__init__(AccountCard(acc))
-        self.number = acc.number
-        self.email = acc.email
+        self.account = acc
+
+    @property
+    def number(self) -> str:
+        return self.account.number
 
     def set_account(self, acc: AccountSnapshot) -> None:
-        self.number = acc.number
-        self.email = acc.email
+        self.account = acc
         self.query_one(AccountCard).set_account(acc)
 
 

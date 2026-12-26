@@ -25,7 +25,8 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import Footer, ListView, Static
 
-from claude_swap.models import AccountsSnapshot
+from claude_swap.models import AccountSnapshot, AccountsSnapshot
+from claude_swap.snapshot_source import account_identity
 from claude_swap.tui.widgets import AccountItem, AccountsPanel, MenuItem
 
 if TYPE_CHECKING:
@@ -57,6 +58,8 @@ class DashboardScreen(Screen):
         super().__init__()
         # Stack of (title, entries); depth 1 = root menu.
         self._menu_stack: list[tuple[str, MenuEntries]] = []
+        # The accounts the open account submenu was built from, by number.
+        self._listed_accounts: dict[str, AccountSnapshot] = {}
 
     def compose(self) -> ComposeResult:
         yield AccountsPanel(id="accounts-panel")
@@ -91,15 +94,20 @@ class DashboardScreen(Screen):
             _BACK,
         ]
 
-    def _remove_entries(self) -> MenuEntries:
+    def _list_accounts(self) -> tuple[AccountSnapshot, ...]:
         snap = self.app.snapshot
+        accounts = snap.accounts if snap else ()
+        self._listed_accounts = {acc.number: acc for acc in accounts}
+        return accounts
+
+    def _remove_entries(self) -> MenuEntries:
         entries: MenuEntries = [
             (
                 f"{acc.number}  {f'{acc.alias} ({acc.email})' if acc.alias else acc.email}"
                 f"  [{acc.display_tag}]",
                 f"remove:{acc.number}",
             )
-            for acc in (snap.accounts if snap else ())
+            for acc in self._list_accounts()
         ]
         entries.append(_BACK)
         return entries
@@ -107,9 +115,8 @@ class DashboardScreen(Screen):
     def _disable_entries(self) -> MenuEntries:
         """One row per account, labelled with its current state and the action
         selecting it will take (enable a disabled one, disable an active one)."""
-        snap = self.app.snapshot
         entries: MenuEntries = []
-        for acc in (snap.accounts if snap else ()):
+        for acc in self._list_accounts():
             name = f"{acc.alias} ({acc.email})" if acc.alias else acc.email
             action = "→ enable" if acc.disabled else "→ disable"
             state = "  (disabled)" if acc.disabled else ""
@@ -172,13 +179,7 @@ class DashboardScreen(Screen):
         elif action_id == "remove-menu":
             await self._push_menu("remove account", self._remove_entries())
         elif action_id.startswith("remove:"):
-            number = action_id.split(":", 1)[1]
-            snap = app.snapshot
-            email = next(
-                (a.email for a in (snap.accounts if snap else ()) if a.number == number),
-                "?",
-            )
-            app.confirm_remove(number, email)
+            app.confirm_remove(self._listed_accounts[action_id.split(":", 1)[1]])
         elif action_id == "theme-menu":
             await self._push_menu("theme", self._theme_entries())
         elif action_id.startswith("theme:"):
@@ -189,8 +190,7 @@ class DashboardScreen(Screen):
         elif action_id == "disable-menu":
             await self._push_menu("disable / enable", self._disable_entries())
         elif action_id.startswith("disable:"):
-            number = action_id.split(":", 1)[1]
-            app.do_toggle_disabled(number)
+            app.do_toggle_disabled(self._listed_accounts[action_id.split(":", 1)[1]])
             await self._pop_menu()
         else:
             actions[action_id]()
@@ -223,7 +223,7 @@ class AccountListScreen(Screen):
 
     def __init__(self) -> None:
         super().__init__()
-        self._numbers: list[str] = []
+        self._rows: list[tuple[str, tuple[str, str, str]]] = []
         self._stamps: dict[str, float | None] = {}
 
     def compose(self) -> ComposeResult:
@@ -238,16 +238,19 @@ class AccountListScreen(Screen):
         if snap is None:
             return
         listview = self.query_one("#accounts", ListView)
-        numbers = [acc.number for acc in snap.accounts]
-        if numbers != self._numbers:
-            first_build = not self._numbers
-            previous = listview.index
+        rows = [(acc.number, account_identity(acc)) for acc in snap.accounts]
+        if rows != self._rows:
+            first_build = not self._rows
+            highlighted = listview.highlighted_child
+            previous = (
+                highlighted.account if isinstance(highlighted, AccountItem) else None
+            )
             await listview.clear()
             await listview.extend(AccountItem(acc) for acc in snap.accounts)
-            self._numbers = numbers
+            self._rows = rows
             listview.index = (
                 self._index_after_build(snap, first_build, previous)
-                if numbers
+                if rows
                 else None
             )
         else:
@@ -256,12 +259,28 @@ class AccountListScreen(Screen):
         self._flash_updated(snap, listview)
 
     def _index_after_build(
-        self, snap: AccountsSnapshot, first_build: bool, previous: int | None
+        self,
+        snap: AccountsSnapshot,
+        first_build: bool,
+        previous: AccountSnapshot | None,
     ) -> int | None:
-        """Where the cursor lands after the list is (re)built."""
+        """Where the cursor lands after the list is (re)built.
+
+        It follows the highlighted account; when that account is gone there is
+        no cursor, so Enter cannot act on a neighbour.
+        """
         if first_build:
             return self._active_index(snap)
-        return min(previous or 0, len(snap.accounts) - 1)
+        if previous is None:
+            return None
+        return next(
+            (
+                i
+                for i, acc in enumerate(snap.accounts)
+                if account_identity(acc) == account_identity(previous)
+            ),
+            None,
+        )
 
     def _active_index(self, snap: AccountsSnapshot) -> int:
         return next(
@@ -317,7 +336,7 @@ class SwitchScreen(AccountListScreen):
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         item = event.item
         if isinstance(item, AccountItem):
-            self.app.do_switch(item.number)
+            self.app.do_switch(item.account)
             self.app.pop_screen()
 
     def action_select_highlighted(self) -> None:
@@ -374,7 +393,10 @@ class WatchScreen(AccountListScreen):
         return True
 
     def _index_after_build(
-        self, snap: AccountsSnapshot, first_build: bool, previous: int | None
+        self,
+        snap: AccountsSnapshot,
+        first_build: bool,
+        previous: AccountSnapshot | None,
     ) -> int | None:
         if not self._selecting:
             return None  # monitor mode: no cursor at all
@@ -404,7 +426,7 @@ class WatchScreen(AccountListScreen):
             return  # e.g. a stray click while just watching
         item = event.item
         if isinstance(item, AccountItem):
-            self.app.do_switch(item.number)
+            self.app.do_switch(item.account)
             self._set_selecting(False)  # stay here, keep watching
 
     def action_select_highlighted(self) -> None:

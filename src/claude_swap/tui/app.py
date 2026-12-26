@@ -18,8 +18,9 @@ from textual.reactive import reactive
 from textual.worker import WorkerState
 
 from claude_swap import printer
-from claude_swap.models import AccountsSnapshot
-from claude_swap.snapshot_source import account_identity
+from claude_swap.exceptions import ClaudeSwitchError
+from claude_swap.models import AccountSnapshot, AccountsSnapshot
+from claude_swap.snapshot_source import account_identity, require_shown_account
 from claude_swap.settings import load_settings, load_ui_settings, set_setting
 from claude_swap.switcher import ClaudeAccountSwitcher
 from claude_swap.tui.autoview import AutoScreen
@@ -288,10 +289,22 @@ class CswapApp(App):
 
     # -- account operations ----------------------------------------------------
 
-    def do_switch(self, number: str) -> None:
-        self._start_action(
-            f"Switch to account {number}",
-            partial(self.switcher.switch_to, number, json_output=True),
+    def _start_account_action(self, label: str, shown: AccountSnapshot, fn) -> None:
+        """Run ``fn`` only while the slot still holds the account the user saw."""
+
+        def action():
+            require_shown_account(
+                self.switcher, shown.number, shown.email, shown.org_uuid
+            )
+            return fn()
+
+        self._start_action(label, action)
+
+    def do_switch(self, shown: AccountSnapshot) -> None:
+        self._start_account_action(
+            f"Switch to account {shown.number}",
+            shown,
+            partial(self.switcher.switch_to, shown.number, json_output=True),
         )
 
     def action_switch_best(self) -> None:
@@ -300,38 +313,35 @@ class CswapApp(App):
             partial(self.switcher.switch, strategy="best", json_output=True),
         )
 
-    def do_toggle_disabled(self, number: str) -> None:
-        """Hold the account out of auto-rotation, or return it — reads its
-        current state from the live snapshot to pick the direction."""
-        snap = self.snapshot
-        acc = next(
-            (a for a in (snap.accounts if snap else ()) if a.number == number), None
-        )
-        if acc is None:
-            return
-        target = not acc.disabled
+    def do_toggle_disabled(self, shown: AccountSnapshot) -> None:
+        """Hold the account out of auto-rotation, or return it, as its row said."""
+        target = not shown.disabled
         verb = "Disable" if target else "Enable"
-        self._start_action(
-            f"{verb} account {number}",
-            partial(self.switcher.set_account_disabled, number, target),
+        self._start_account_action(
+            f"{verb} account {shown.number}",
+            shown,
+            partial(self.switcher.set_account_disabled, shown.number, target),
         )
 
-    def confirm_remove(self, number: str, email: str) -> None:
+    def confirm_remove(self, shown: AccountSnapshot) -> None:
         self.push_screen(
             ConfirmModal(
-                f"Remove account {number} ({email})?\n\n"
+                f"Remove account {shown.number} ({shown.email})?\n\n"
                 "Its stored credentials and config backup are deleted.",
                 title="Remove account",
                 yes_label="Remove",
             ),
-            partial(self._on_remove_confirm, number),
+            partial(self._on_remove_confirm, shown),
         )
 
-    def _on_remove_confirm(self, number: str, confirmed: bool | None) -> None:
+    def _on_remove_confirm(
+        self, shown: AccountSnapshot, confirmed: bool | None
+    ) -> None:
         if confirmed:
-            self._start_action(
-                f"Remove account {number}",
-                partial(self.switcher.remove_account, number, assume_yes=True),
+            self._start_account_action(
+                f"Remove account {shown.number}",
+                shown,
+                partial(self.switcher.remove_account, shown.number, assume_yes=True),
             )
 
     def action_add_current(self) -> None:
@@ -372,7 +382,11 @@ class CswapApp(App):
             ),
             show_output=True,
         )
-        occupant = self._slot_occupant(form.slot)
+        try:
+            occupant = self._slot_occupant(form.slot)
+        except ClaudeSwitchError as e:
+            self.notify(str(e), severity="error")
+            return
         if occupant is not None:
             self.push_screen(
                 ConfirmModal(
@@ -386,12 +400,10 @@ class CswapApp(App):
             run()
 
     def _slot_occupant(self, slot: int | None) -> str | None:
-        if slot is None or self.snapshot is None:
+        """Who holds ``slot`` on disk: the shown list may be missing or old."""
+        if slot is None:
             return None
-        for acc in self.snapshot.accounts:
-            if acc.number == str(slot):
-                return acc.email
-        return None
+        return self.switcher.account_identity(str(slot))["email"] or None
 
     # -- navigation -------------------------------------------------------------
 
