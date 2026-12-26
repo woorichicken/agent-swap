@@ -58,6 +58,14 @@ class CodexAccountError(Exception):
     pass
 
 
+class CodexAuthLockError(CodexAccountError):
+    pass
+
+
+class CodexAuthUnreadableError(CodexAccountError):
+    pass
+
+
 @dataclass(frozen=True)
 class CodexIdentity:
     account_id: str
@@ -105,7 +113,7 @@ def identity_of(raw: bytes) -> CodexIdentity:
     try:
         data = json.loads(raw)
     except ValueError as exc:
-        raise CodexAccountError("auth.json is not valid JSON") from exc
+        raise CodexAuthUnreadableError("auth.json is not valid JSON") from exc
     if not isinstance(data, dict):
         raise CodexAccountError("auth.json is not a JSON object")
     if data.get("auth_mode") != CHATGPT_AUTH_MODE:
@@ -141,21 +149,29 @@ def _write_private(path: Path, raw: bytes) -> None:
 
 
 @contextmanager
-def _auth_lock() -> Iterator[None]:
+def _auth_lock(*, wait: bool = True) -> Iterator[None]:
+    """Guards the live file and the saved slots. Not reentrant."""
     lock_path = paths.get_codex_home() / AUTH_LOCK_FILENAME
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        for _ in range(LOCK_ATTEMPTS):
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise CodexAuthLockError(f"cannot lock {lock_path}: {exc.strerror}") from exc
+    try:
+        attempts_left = LOCK_ATTEMPTS if wait else 1
+        while True:
             try:
                 _try_lock(fd)
                 break
             except _LOCK_HELD:
+                attempts_left -= 1
+                if attempts_left <= 0:
+                    raise CodexAuthLockError(
+                        f"{lock_path} is held by another process; try again"
+                    ) from None
                 time.sleep(LOCK_RETRY_SECONDS)
             except OSError as exc:
-                raise CodexAccountError(f"cannot lock {lock_path}: {exc.strerror}") from exc
-        else:
-            raise CodexAccountError(f"{lock_path} is held by another process; try again")
+                raise CodexAuthLockError(f"cannot lock {lock_path}: {exc.strerror}") from exc
         try:
             yield
         finally:
@@ -181,41 +197,73 @@ def list_slots() -> list[CodexSlot]:
     return sorted(slots, key=lambda slot: slot.number)
 
 
-def live_identity() -> CodexIdentity | None:
+def live_identity(*, strict: bool = False) -> CodexIdentity | None:
+    """The live login, or None. ``strict`` raises when the file is damaged."""
     raw = _read_bytes(auth_path())
     if raw is None:
         return None
     try:
         return identity_of(raw)
+    except CodexAuthUnreadableError:
+        if strict:
+            raise
+        return None
     except CodexAccountError:
         return None
 
 
+def _slots_for(identity: CodexIdentity, slots: list[CodexSlot]) -> list[CodexSlot]:
+    """Usually one. Two when a slot was unreadable while its login was saved again."""
+    return [slot for slot in slots if slot.identity.key == identity.key]
+
+
 def _slot_for(identity: CodexIdentity, slots: list[CodexSlot]) -> CodexSlot | None:
-    return next((slot for slot in slots if slot.identity.key == identity.key), None)
+    return next(iter(_slots_for(identity, slots)), None)
 
 
-def _next_number(slots: list[CodexSlot]) -> int:
-    return max((slot.number for slot in slots), default=0) + 1
+def _next_number() -> int:
+    """Counts file names, so a slot that cannot be read keeps its number."""
+    directory = store_dir()
+    if not directory.is_dir():
+        return 1
+    matches = (SLOT_FILE_PATTERN.match(path.name) for path in directory.iterdir())
+    return max((int(match.group(1)) for match in matches if match), default=0) + 1
 
 
 def add(source: Path | None = None) -> tuple[CodexSlot, bool]:
     """Save a login into its account's slot. Returns ``(slot, created)``."""
     source = source or auth_path()
-    raw = _read_bytes(source)
-    if raw is None:
+    if not source.exists():
         raise CodexAccountError(f"no Codex login at {source}")
-    identity = identity_of(raw)
-    slots = list_slots()
-    existing = _slot_for(identity, slots)
-    number = existing.number if existing else _next_number(slots)
-    path = store_dir() / f"{number}.json"
-    _write_private(path, raw)
-    return CodexSlot(number, identity, path), existing is None
+    with _auth_lock():
+        raw = _read_bytes(source)
+        if raw is None:
+            raise CodexAccountError(f"no Codex login at {source}")
+        identity = identity_of(raw)
+        saved = _slots_for(identity, list_slots())
+        numbers = [slot.number for slot in saved] or [_next_number()]
+        for number in numbers:
+            _write_private(store_dir() / f"{number}.json", raw)
+    path = store_dir() / f"{numbers[0]}.json"
+    return CodexSlot(numbers[0], identity, path), not saved
 
 
 def capture_live() -> CodexSlot | None:
-    """Copy the live login into its slot when that account is already saved."""
+    """Copy the live login into its slot when that account is already saved.
+
+    Skips, without waiting, while the lock is unavailable: the menu bar calls
+    this on its UI thread and the next call catches up.
+    """
+    if not auth_path().exists():
+        return None
+    try:
+        with _auth_lock(wait=False):
+            return _capture_live_locked()
+    except CodexAuthLockError:
+        return None
+
+
+def _capture_live_locked() -> CodexSlot | None:
     raw = _read_bytes(auth_path())
     if raw is None:
         return None
@@ -223,12 +271,11 @@ def capture_live() -> CodexSlot | None:
         identity = identity_of(raw)
     except CodexAccountError:
         return None
-    slot = _slot_for(identity, list_slots())
-    if slot is None:
-        return None
-    if _read_bytes(slot.path) != raw:
-        _write_private(slot.path, raw)
-    return slot
+    saved = _slots_for(identity, list_slots())
+    for slot in saved:
+        if _read_bytes(slot.path) != raw:
+            _write_private(slot.path, raw)
+    return saved[0] if saved else None
 
 
 def resolve(target: str, slots: list[CodexSlot] | None = None) -> CodexSlot:
@@ -253,7 +300,7 @@ def _capture_until_stable(live_raw: bytes) -> None:
     """Save the live file, re-reading in case Codex refreshed it meanwhile."""
     expected: bytes | None = live_raw
     for _ in range(CAPTURE_ATTEMPTS):
-        slot = capture_live()
+        slot = _capture_live_locked()
         if slot is None:
             raise CodexAccountError(
                 "the current login changed to an unsaved account; run `aswap codex add` first"
@@ -268,38 +315,47 @@ def _capture_until_stable(live_raw: bytes) -> None:
 def switch(target: str) -> CodexSlot:
     """Make ``target`` the live Codex login, keeping the current one's newest tokens."""
     with _auth_lock():
-        slots = list_slots()
-        destination = resolve(target, slots)
-        live_raw = _read_bytes(auth_path())
-        if live_raw is not None:
-            try:
-                live = identity_of(live_raw)
-            except CodexAccountError as exc:
-                raise CodexAccountError(
-                    f"the current auth.json cannot be saved ({exc}); refusing to overwrite it"
-                ) from exc
-            if live.key == destination.identity.key:
-                capture_live()
-                return destination
-            if _slot_for(live, slots) is None:
-                raise CodexAccountError(
-                    f"the current login ({mask_email(live.email)}) is not saved; "
-                    "run `aswap codex add` first so it is not lost"
-                )
-        if live_raw is not None:
-            _capture_until_stable(live_raw)
-        target_raw = destination.path.read_bytes()
-        identity_of(target_raw)
-        _write_private(auth_path(), target_raw)
+        return _switch_locked(resolve(target))
+
+
+def _switch_locked(destination: CodexSlot) -> CodexSlot:
+    live_raw = _read_bytes(auth_path())
+    if live_raw is not None:
+        try:
+            live = identity_of(live_raw)
+        except CodexAccountError as exc:
+            raise CodexAccountError(
+                f"the current auth.json cannot be saved ({exc}); refusing to overwrite it"
+            ) from exc
+        if live.key == destination.identity.key:
+            _capture_live_locked()
+            return destination
+        if _slot_for(live, list_slots()) is None:
+            raise CodexAccountError(
+                f"the current login ({mask_email(live.email)}) is not saved; "
+                "run `aswap codex add` first so it is not lost"
+            )
+        _capture_until_stable(live_raw)
+    copies = _slots_for(destination.identity, list_slots()) or [destination]
+    newest = max(copies, key=lambda slot: slot.path.stat().st_mtime_ns)
+    target_raw = newest.path.read_bytes()
+    identity_of(target_raw)
+    _write_private(auth_path(), target_raw)
     return destination
 
 
 def remove(target: str) -> CodexSlot:
-    slot = resolve(target)
-    live = live_identity()
-    if live is not None and live.key == slot.identity.key:
-        raise CodexAccountError("that login is the live one; switch away before removing it")
-    slot.path.unlink()
+    with _auth_lock():
+        slot = resolve(target)
+        try:
+            live = live_identity(strict=True)
+        except CodexAuthUnreadableError as exc:
+            raise CodexAccountError(
+                f"cannot tell which login is live ({exc}); not removing any"
+            ) from exc
+        if live is not None and live.key == slot.identity.key:
+            raise CodexAccountError("that login is the live one; switch away before removing it")
+        slot.path.unlink()
     return slot
 
 
@@ -437,19 +493,33 @@ def live_at_threshold(usage_by_number: dict[int, dict], threshold: float) -> boo
     return peak is not None and peak >= threshold
 
 
-def auto_switch(threshold: float, usage_by_number: dict[int, dict] | None = None) -> CodexSlot | None:
-    """Switch away from the live login when it hit ``threshold``. Returns the new slot."""
-    usage_by_number = read_all_usage() if usage_by_number is None else usage_by_number
+def _auto_choice(
+    usage_by_number: dict[int, dict], threshold: float,
+) -> tuple[tuple[str, str], CodexSlot] | None:
+    """The live login's key and the saved login to move to, or None to stay."""
     live = live_identity()
-    if live is None:
-        return None
-    live_slot = _slot_for(live, list_slots())
+    slots = list_slots()
+    live_slot = _slot_for(live, slots) if live is not None else None
     if live_slot is None:
         return None
-    target = pick_auto_target(usage_by_number, live_slot.number, threshold)
-    if target is None:
+    number = pick_auto_target(usage_by_number, live_slot.number, threshold)
+    target = next((slot for slot in slots if slot.number == number), None)
+    return (live_slot.identity.key, target) if target is not None else None
+
+
+def auto_switch(threshold: float, usage_by_number: dict[int, dict] | None = None) -> CodexSlot | None:
+    """Switch away from the live login when it hit ``threshold``. Returns the new slot.
+
+    Raises without switching when the logins changed after the choice was made.
+    """
+    usage_by_number = read_all_usage() if usage_by_number is None else usage_by_number
+    choice = _auto_choice(usage_by_number, threshold)
+    if choice is None:
         return None
-    return switch(str(target))
+    with _auth_lock():
+        if _auto_choice(usage_by_number, threshold) != choice:
+            raise CodexAccountError("the Codex login changed meanwhile; left it as it is")
+        return _switch_locked(choice[1])
 
 
 SESSIONS_DIRNAME = "sessions"
