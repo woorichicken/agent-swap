@@ -548,6 +548,16 @@ def _rate_limited_trust_ok(
     return now < (min(soonest, ceiling) if soonest is not None else ceiling)
 
 
+def _reached_limit_has_reset(
+    last_good: dict | None, now: float, models: tuple[str, ...] = ()
+) -> bool:
+    """Whether ``last_good`` shows a limit that was reached and has since reset."""
+    return any(
+        pct >= 100.0 and (ts := parse_reset_ts(resets_at)) is not None and ts <= now
+        for _, pct, resets_at in oauth.relevant_windows(last_good, models)
+    )
+
+
 def _rejection_backoff_until(usage: dict | None, now: float) -> float | None:
     """When a reading from a refused setup-token header probe (``rejected``
     with a Retry-After, see ``oauth.request_usage_via_probe``) allows the
@@ -979,7 +989,14 @@ class UsageStore:
                     models,
                 )
             else:
-                within_ceiling = age_s is not None and age_s <= TRUST_MAX_AGE_S
+                within_ceiling = (
+                    age_s is not None
+                    and age_s <= TRUST_MAX_AGE_S
+                    and not (
+                        consecutive_failures > 0
+                        and _reached_limit_has_reset(last_good, now, models)
+                    )
+                )
             live_claim = _live_claim(claim_until, last_attempt_at, now)
             # A live hold is deliberate staleness as well: another machine
             # polls this account and hands its readings over, so between two

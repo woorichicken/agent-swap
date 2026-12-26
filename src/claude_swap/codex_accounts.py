@@ -18,6 +18,7 @@ import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -257,14 +258,43 @@ def _read_login(source: Path) -> tuple[bytes, CodexIdentity]:
     return raw, identity_of(raw)
 
 
+def _renewed_at(raw: bytes) -> datetime | None:
+    """When Codex last renewed this login, or None when the file does not say."""
+    try:
+        renewed = datetime.fromisoformat(json.loads(raw)["last_refresh"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return renewed if renewed.tzinfo else renewed.replace(tzinfo=timezone.utc)
+
+
+def _refuse_older_than_saved(raw: bytes, saved: list[CodexSlot]) -> None:
+    renewed = _renewed_at(raw)
+    if renewed is None:
+        return
+    for slot in saved:
+        kept = _renewed_at(slot.path.read_bytes())
+        if kept is not None and renewed < kept:
+            raise CodexAccountError(
+                f"that file is older than saved login {slot.number} (renewed "
+                f"{renewed.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC, the saved one "
+                f"{kept.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC); nothing was changed"
+            )
+
+
 def add(source: Path | None = None) -> tuple[CodexSlot, bool]:
-    """Save a login into its account's slot. Returns ``(slot, created)``."""
+    """Save a login into its account's slot. Returns ``(slot, created)``.
+
+    A ``source`` file older than the login already saved is refused.
+    """
+    from_file = source is not None
     source = source or auth_path()
     _read_login(source)  # a refused login must not create the store
     store_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
     with _auth_lock():
         raw, identity = _read_login(source)
         saved = _slots_for(identity, list_slots())
+        if from_file:
+            _refuse_older_than_saved(raw, saved)
         numbers = [slot.number for slot in saved] or [_next_number()]
         for number in numbers:
             _write_private(store_dir() / f"{number}.json", raw)

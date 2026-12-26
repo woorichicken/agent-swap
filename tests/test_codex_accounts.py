@@ -1132,3 +1132,40 @@ def test_a_live_login_at_the_line_moves_even_when_its_other_limit_is_unread(
     usage = {1: _slot_usage_from(monkeypatch, 100, None), 2: _usage(5)}
 
     assert codex_accounts.pick_auto_target(usage, live_number=1, threshold=99) == 2
+
+
+def _renewed(raw: bytes, stamp: str | None) -> bytes:
+    return raw if stamp is None else json.dumps({**json.loads(raw), "last_refresh": stamp}).encode()
+
+
+SAVED_STAMP = "2026-12-20T03:04:05.123456789Z"
+
+
+@pytest.fixture
+def saved_and_file(codex_home, tmp_path):
+    _set_live(codex_home, _renewed(_auth(*PERSONAL, "saved"), SAVED_STAMP))
+    slot, _ = codex_accounts.add()
+    return slot, tmp_path / "copy.json"
+
+
+def test_add_from_refuses_a_file_older_than_the_saved_login(saved_and_file):
+    slot, copy = saved_and_file
+    before = slot.path.read_bytes()
+    copy.write_bytes(_renewed(_auth(*PERSONAL, "old"), "2026-12-10T03:04:05Z"))
+
+    with pytest.raises(codex_accounts.CodexAccountError, match="older than saved login 1"):
+        codex_accounts.add(copy)
+
+    assert slot.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-12-21T03:04:05Z", "2026-12-21T03:04:05", SAVED_STAMP, "not a date", None])
+def test_add_from_takes_a_file_not_known_to_be_older(saved_and_file, stamp):
+    slot, copy = saved_and_file
+    copy.write_bytes(_renewed(_auth(*PERSONAL, "new"), stamp))
+
+    again, created = codex_accounts.add(copy)
+
+    assert (again.number, created) == (slot.number, False)
+    assert json.loads(slot.path.read_bytes())["tokens"]["refresh_token"] == "new"
