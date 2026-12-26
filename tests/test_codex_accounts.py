@@ -564,7 +564,7 @@ def test_recent_sessions_lists_newest_first_with_resume_commands(codex_home):
     _rollout(codex_home, "2026-12-15", "exec-1", "/work/batch", "codex_exec", now - 120)
     _rollout(codex_home, "2026-12-15", "old-1", "/work/old", "codex-tui", now - 7200)
 
-    sessions = codex_accounts.recent_sessions(now - 3600, now=now)
+    sessions = codex_accounts.recent_sessions(now - 3600)
 
     assert [s.session_id for s in sessions] == ["tui-1", "exec-1"]
     assert sessions[0].resume_command == "cd '/work/my app' && codex resume tui-1"
@@ -579,7 +579,7 @@ def test_recent_sessions_crosses_midnight_and_skips_files_without_meta(codex_hom
     broken = _rollout(codex_home, "2026-12-16", "broken", "/w", "codex-tui", now - 60)
     broken.write_text("not json\n")
 
-    sessions = codex_accounts.recent_sessions(now - 3600, now=now)
+    sessions = codex_accounts.recent_sessions(now - 3600)
 
     assert [s.session_id for s in sessions] == ["late"]
 
@@ -912,3 +912,186 @@ def test_cli_auto_switches_when_nothing_changed(codex_home, tmp_path, monkeypatc
 
     assert "Codex now uses login 2" in capsys.readouterr().out
     assert _live(codex_home) == _auth(*WORK, "w1")
+
+
+def _auth_without_email(user_id: str, refresh: str) -> bytes:
+    raw = json.loads(_auth("", "acct-shared", refresh))
+    raw["tokens"]["id_token"] = _jwt({"https://api.openai.com/auth": {
+        "chatgpt_account_id": "acct-shared", "chatgpt_user_id": user_id,
+    }})
+    return json.dumps(raw).encode()
+
+
+def test_two_people_without_email_in_one_workspace_keep_separate_copies(codex_home):
+    _set_live(codex_home, _auth_without_email("user-a", "a1"))
+    codex_accounts.add()
+    _set_live(codex_home, _auth_without_email("user-b", "b1"))
+
+    slot, created = codex_accounts.add()
+
+    assert (slot.number, created) == (2, True)
+    saved = [s.path.read_bytes() for s in codex_accounts.list_slots()]
+    assert saved == [_auth_without_email("user-a", "a1"), _auth_without_email("user-b", "b1")]
+
+
+def test_one_person_without_email_still_gets_new_tokens_saved(codex_home):
+    _set_live(codex_home, _auth_without_email("user-a", "a1"))
+    codex_accounts.add()
+    _set_live(codex_home, _auth_without_email("user-a", "a2"))
+
+    codex_accounts.capture_live()
+
+    slots = codex_accounts.list_slots()
+    assert [s.path.read_bytes() for s in slots] == [_auth_without_email("user-a", "a2")]
+
+
+def test_recent_sessions_finds_a_conversation_started_days_ago(codex_home):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 16, 15, 0).timestamp()
+    _rollout(codex_home, "2026-12-12", "long", "/w", "codex-tui", now - 60)
+    _rollout(codex_home, "2026-12-12", "done", "/w", "codex-tui", now - 4 * 86400)
+
+    assert [s.session_id for s in codex_accounts.recent_sessions(now - 3600)] == ["long"]
+
+
+def test_recent_sessions_lists_each_day_once_and_opens_only_recent_files(
+    codex_home, monkeypatch,
+):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 31, 15, 0).timestamp()
+    for day in range(1, 31):
+        _rollout(codex_home, f"2026-12-{day:02}", f"old-{day}", "/w", "codex-tui", now - 86400)
+    _rollout(codex_home, "2026-12-01", "long", "/w", "codex-tui", now - 60)
+    listed, opened = [], []
+    real_glob, real_meta = Path.glob, codex_accounts._session_meta
+    monkeypatch.setattr(Path, "glob",
+                        lambda self, pattern: listed.append(self) or real_glob(self, pattern))
+    monkeypatch.setattr(codex_accounts, "_session_meta",
+                        lambda path: opened.append(path) or real_meta(path))
+
+    sessions = codex_accounts.recent_sessions(now - 3600)
+
+    assert [s.session_id for s in sessions] == ["long"]
+    assert len(listed) == len(set(listed)) == 1 + 30
+    assert len(opened) == 1
+
+
+@pytest.mark.parametrize("action", ["switch", "remove"])
+def test_an_empty_target_does_not_pick_the_login_without_email(
+    codex_home, monkeypatch, capsys, action,
+):
+    _set_live(codex_home, _auth_without_email("user-a", "a1"))
+    codex_accounts.add()
+    _set_live(codex_home, _auth(*PERSONAL, "r1"))
+    codex_accounts.add()
+    monkeypatch.setattr(cli, "_running_codex_processes", lambda: [])
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(monkeypatch, action, "")
+
+    assert exc.value.code == 1
+    assert len(codex_accounts.list_slots()) == 2
+    assert _live(codex_home) == _auth(*PERSONAL, "r1")
+
+
+def test_cli_add_from_a_folder_is_one_error_line(codex_home, tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "codex-new"
+    folder.mkdir()
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(monkeypatch, "add", "--from", str(folder))
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: ") and folder.name in err
+    assert codex_accounts.list_slots() == []
+
+
+@posix_modes
+@pytest.mark.parametrize("argv", [("list",), ("add",), ("auto",), ("remove", "2"), ("switch", "2")])
+def test_cli_reports_an_unreadable_auth_file_in_one_line(
+    codex_home, tmp_path, monkeypatch, capsys, argv,
+):
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(cli, "_running_codex_processes", lambda: [])
+    monkeypatch.setattr(codex_accounts, "read_slot_usage", lambda _slot, **_k: _usage(10))
+    (codex_home / "auth.json").chmod(0)
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(monkeypatch, *argv)
+
+    assert exc.value.code == 1
+    assert capsys.readouterr().err.startswith("Error: ")
+    assert len(codex_accounts.list_slots()) == 2
+
+
+def test_adds_from_two_codex_homes_at_once_keep_both_logins(
+    codex_home, tmp_path, monkeypatch,
+):
+    other_home = tmp_path / "other-codex-home"
+    other_home.mkdir()
+    sources = {}
+    for name, who in (("first", PERSONAL), ("second", WORK)):
+        sources[name] = tmp_path / f"{name}.json"
+        sources[name].write_bytes(_auth(*who, "r1"))
+    codex_accounts.store_dir().mkdir(parents=True)
+    homes = {"rival": other_home}
+    monkeypatch.setattr(codex_accounts.paths, "get_codex_home",
+                        lambda: homes.get(threading.current_thread().name, codex_home))
+    real_next, rivals = codex_accounts._next_number, []
+
+    def next_number_then_rival():
+        number = real_next()
+        if not rivals:
+            rivals.append(threading.Thread(
+                target=codex_accounts.add, args=(sources["second"],), name="rival"))
+            rivals[0].start()
+            rivals[0].join(timeout=0.5)
+        return number
+
+    monkeypatch.setattr(codex_accounts, "_next_number", next_number_then_rival)
+    codex_accounts.add(sources["first"])
+    rivals[0].join(timeout=6)
+
+    assert {s.identity.email for s in codex_accounts.list_slots()} == {PERSONAL[0], WORK[0]}
+
+
+def test_a_refused_add_does_not_create_the_store(codex_home, tmp_path):
+    source = tmp_path / "bad.json"
+    source.write_bytes(b"{}")
+
+    with pytest.raises(codex_accounts.CodexAccountError):
+        codex_accounts.add(source)
+
+    assert not codex_accounts.store_dir().exists()
+
+
+def test_a_reading_is_not_used_for_the_account_that_took_over_its_number(
+    codex_home, tmp_path, monkeypatch,
+):
+    from claude_swap.menubar import codex_account_rows
+
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(codex_accounts, "read_slot_usage",
+                        lambda slot, **_k: _usage(100 if slot.number == 1 else 7))
+    usage = codex_accounts.read_all_usage()
+    assert "7%" in codex_account_rows(usage)[1].label
+    codex_accounts.remove("2")
+    assert _save_from(tmp_path, _auth("third@example.com", "acct-third", "t1")).number == 2
+
+    assert codex_accounts.auto_switch(99, usage) is None
+    assert _live(codex_home) == _auth(*PERSONAL, "r1")
+    assert "7%" not in codex_account_rows(usage)[1].label
+
+
+def test_a_reading_still_counts_while_its_account_keeps_the_number(
+    codex_home, tmp_path, monkeypatch,
+):
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(codex_accounts, "read_slot_usage",
+                        lambda slot, **_k: _usage(100 if slot.number == 1 else 7))
+    usage = codex_accounts.read_all_usage()
+
+    assert codex_accounts.auto_switch(99, usage).number == 2

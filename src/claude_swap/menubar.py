@@ -161,13 +161,14 @@ def codex_account_rows(
         slots = codex_accounts.list_slots()
     except (OSError, codex_accounts.CodexAccountError):
         return []
+    readings = codex_accounts.readings_of(slots, usage_by_number or {})
     rows = []
     for slot in slots:
         is_live = live is not None and live.key == slot.identity.key
         plan = slot.identity.plan or "unknown plan"
         label = f"{slot.number}  {slot.identity.email}  ({plan})"
         usage_text = codex_accounts.format_usage(
-            (usage_by_number or {}).get(slot.number), time.time() if now is None else now)
+            readings.get(slot.number), time.time() if now is None else now)
         if usage_text:
             label = f"{label}  {usage_text}"
         rows.append(CodexAccountRow(label, is_live, str(slot.number), slot.identity.key))

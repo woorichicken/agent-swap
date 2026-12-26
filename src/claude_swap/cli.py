@@ -1306,7 +1306,9 @@ Examples:
                       "(`aswap codex recent` lists them with resume commands).")
                 return
             live = codex_accounts.live_identity()
-            live_slot = next((slot for slot in codex_accounts.list_slots()
+            slots = codex_accounts.list_slots()
+            usage = codex_accounts.readings_of(slots, usage)
+            live_slot = next((slot for slot in slots
                               if live is not None and slot.identity.key == live.key), None)
             if live_slot is None:
                 print("The current Codex login is not saved; nothing to do.")
@@ -1334,6 +1336,7 @@ Examples:
         usage = codex_accounts.read_all_usage()
         live = codex_accounts.live_identity()
         slots = codex_accounts.list_slots()
+        usage = codex_accounts.readings_of(slots, usage)
         now = time.time()
         if not slots:
             print("No saved Codex logins. Run `aswap codex add` to save the current one.")
@@ -1348,7 +1351,7 @@ Examples:
             slot.identity.key == live.key for slot in slots
         ):
             print(f"  current login {mask(live.email)} is not saved — run `aswap codex add`")
-    except codex_accounts.CodexAccountError as exc:
+    except (codex_accounts.CodexAccountError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -1718,6 +1721,16 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         or args.add_token is not None
     ):
         parser.error("no command given — try '%(prog)s help'" % {"prog": _prog_name()})
+
+    for command, value in (
+        ("switch", args.switch_to),
+        ("remove", args.remove_account),
+        ("export", args.export),
+        ("import", args.import_),
+        ("import-usage", args.import_usage),
+    ):
+        if value == "":
+            parser.error(f"'{command}' got an empty value")
 
     if args.token_status and not args.list:
         parser.error("--token-status can only be used with 'list'")

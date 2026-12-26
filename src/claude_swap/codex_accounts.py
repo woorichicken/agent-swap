@@ -47,6 +47,7 @@ else:
 
 AUTH_FILENAME = "auth.json"
 AUTH_LOCK_FILENAME = "auth.json.lock"
+STORE_LOCK_FILENAME = ".lock"
 STORE_DIRNAME = "codex"
 CHATGPT_AUTH_MODE = "chatgpt"
 SLOT_FILE_PATTERN = re.compile(r"^(\d+)\.json$")
@@ -71,10 +72,12 @@ class CodexIdentity:
     account_id: str
     email: str
     plan: str | None
+    user_id: str = ""
 
     @property
     def key(self) -> tuple[str, str]:
-        return (self.account_id, self.email.lower())
+        """People in one workspace share its account id; the second part tells them apart."""
+        return (self.account_id, self.email.lower() or self.user_id)
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,7 @@ def identity_of(raw: bytes) -> CodexIdentity:
         account_id=str(account_id),
         email=str(claims.get("email") or ""),
         plan=openai_auth.get("chatgpt_plan_type"),
+        user_id=str(openai_auth.get("chatgpt_user_id") or openai_auth.get("user_id") or ""),
     )
 
 
@@ -149,11 +153,8 @@ def _write_private(path: Path, raw: bytes) -> None:
 
 
 @contextmanager
-def _auth_lock(*, wait: bool = True) -> Iterator[None]:
-    """Guards the live file and the saved slots. Not reentrant."""
-    lock_path = paths.get_codex_home() / AUTH_LOCK_FILENAME
+def _file_lock(lock_path: Path, *, wait: bool) -> Iterator[None]:
     try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as exc:
         raise CodexAuthLockError(f"cannot lock {lock_path}: {exc.strerror}") from exc
@@ -178,6 +179,25 @@ def _auth_lock(*, wait: bool = True) -> Iterator[None]:
             _unlock(fd)
     finally:
         os.close(fd)
+
+
+@contextmanager
+def _auth_lock(*, wait: bool = True) -> Iterator[None]:
+    """Guards the live file, then the saved slots, which every CODEX_HOME shares.
+
+    Not reentrant.
+    """
+    home = paths.get_codex_home()
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise CodexAuthLockError(f"cannot lock {home}: {exc.strerror}") from exc
+    with _file_lock(home / AUTH_LOCK_FILENAME, wait=wait):
+        if not store_dir().is_dir():
+            yield
+            return
+        with _file_lock(store_dir() / STORE_LOCK_FILENAME, wait=wait):
+            yield
 
 
 def list_slots() -> list[CodexSlot]:
@@ -230,16 +250,20 @@ def _next_number() -> int:
     return max((int(match.group(1)) for match in matches if match), default=0) + 1
 
 
+def _read_login(source: Path) -> tuple[bytes, CodexIdentity]:
+    raw = _read_bytes(source)
+    if raw is None:
+        raise CodexAccountError(f"no Codex login at {source}")
+    return raw, identity_of(raw)
+
+
 def add(source: Path | None = None) -> tuple[CodexSlot, bool]:
     """Save a login into its account's slot. Returns ``(slot, created)``."""
     source = source or auth_path()
-    if not source.exists():
-        raise CodexAccountError(f"no Codex login at {source}")
+    _read_login(source)  # a refused login must not create the store
+    store_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
     with _auth_lock():
-        raw = _read_bytes(source)
-        if raw is None:
-            raise CodexAccountError(f"no Codex login at {source}")
-        identity = identity_of(raw)
+        raw, identity = _read_login(source)
         saved = _slots_for(identity, list_slots())
         numbers = [slot.number for slot in saved] or [_next_number()]
         for number in numbers:
@@ -279,6 +303,8 @@ def _capture_live_locked() -> CodexSlot | None:
 
 
 def resolve(target: str, slots: list[CodexSlot] | None = None) -> CodexSlot:
+    if not target.strip():
+        raise CodexAccountError("no login given; use its number or email")
     slots = list_slots() if slots is None else slots
     if target.isdigit():
         match = next((slot for slot in slots if slot.number == int(target)), None)
@@ -374,6 +400,7 @@ MAX_USAGE_RESPONSE_BYTES = 512_000
 SECONDS_PER_HOUR = 3600
 SECONDS_PER_DAY = 86400
 AUTH_REJECTED_STATUSES = (401, 403)
+READING_OWNER = "accountKey"
 
 
 def _window_label(seconds: object) -> str:
@@ -445,7 +472,18 @@ def read_slot_usage(slot: CodexSlot, *, timeout: float = USAGE_TIMEOUT_SECONDS) 
 
 def read_all_usage() -> dict[int, dict]:
     capture_live()
-    return {slot.number: read_slot_usage(slot) for slot in list_slots()}
+    return {slot.number: {**read_slot_usage(slot), READING_OWNER: slot.identity.key}
+            for slot in list_slots()}
+
+
+def readings_of(slots: list[CodexSlot], usage_by_number: dict[int, dict]) -> dict[int, dict]:
+    """The readings whose number still holds the account they were read for."""
+    return {
+        slot.number: reading
+        for slot in slots
+        if (reading := usage_by_number.get(slot.number)) is not None
+        and reading.get(READING_OWNER, slot.identity.key) == slot.identity.key
+    }
 
 
 def format_usage(usage: dict | None, now: float) -> str:
@@ -498,10 +536,11 @@ def live_at_threshold(usage_by_number: dict[int, dict], threshold: float) -> boo
     live = live_identity()
     if live is None:
         return None
-    live_slot = _slot_for(live, list_slots())
+    slots = list_slots()
+    live_slot = _slot_for(live, slots)
     if live_slot is None:
         return False
-    peak = _peak_percent(usage_by_number.get(live_slot.number))
+    peak = _peak_percent(readings_of(slots, usage_by_number).get(live_slot.number))
     return None if peak is None else peak >= threshold
 
 
@@ -514,7 +553,8 @@ def _auto_choice(
     live_slot = _slot_for(live, slots) if live is not None else None
     if live_slot is None:
         return None
-    number = pick_auto_target(usage_by_number, live_slot.number, threshold)
+    readings = readings_of(slots, usage_by_number)
+    number = pick_auto_target(readings, live_slot.number, threshold)
     target = next((slot for slot in slots if slot.number == number), None)
     return (live_slot.identity.key, target) if target is not None else None
 
@@ -535,6 +575,7 @@ def auto_switch(threshold: float, usage_by_number: dict[int, dict] | None = None
 
 
 SESSIONS_DIRNAME = "sessions"
+SESSION_DAY_FOLDERS = "[0-9]*/[0-9]*/[0-9]*"
 SESSION_META_MAX_BYTES = 2_000_000
 EXEC_ORIGINATOR = "codex_exec"
 
@@ -566,24 +607,17 @@ def _session_meta(path: Path) -> dict | None:
     return payload if isinstance(payload, dict) and payload.get("id") else None
 
 
-def recent_sessions(since: float, now: float | None = None) -> list[RecentSession]:
+def recent_sessions(since: float) -> list[RecentSession]:
     """Codex conversations written to since ``since``, newest first.
 
     A running Codex keeps the login it started with, so after a switch these
     are the conversations to reopen with ``codex resume`` on the new login.
+    A conversation stays in the folder of the day it started, so every day
+    folder is listed once; only files written since ``since`` are opened.
     """
-    from datetime import date, timedelta
-
-    now = time.time() if now is None else now
     root = paths.get_codex_home() / SESSIONS_DIRNAME
-    day = date.fromtimestamp(since)
-    last_day = date.fromtimestamp(now)
     found = []
-    while day <= last_day:
-        folder = root / f"{day:%Y}" / f"{day:%m}" / f"{day:%d}"
-        day += timedelta(days=1)
-        if not folder.is_dir():
-            continue
+    for folder in root.glob(SESSION_DAY_FOLDERS):
         for path in folder.glob("rollout-*.jsonl"):
             try:
                 modified_at = path.stat().st_mtime
