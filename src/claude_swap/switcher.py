@@ -693,7 +693,9 @@ class ClaudeAccountSwitcher:
         return self._store._use_keychain()
 
     def _read_credentials(self) -> str | None:
-        return self._store._read_credentials()
+        active = self._store._read_active_credentials()
+        self._active_verdict_tls.last_read_degraded = active.degraded
+        return active.value
 
     def _read_active_credentials(self) -> ActiveCredentials:
         return self._store._read_active_credentials()
@@ -876,12 +878,14 @@ class ClaudeAccountSwitcher:
         (history is preserved). A LIVE session keeps its own copy untouched — claude
         manages it; pulling credentials out from under a running process would be
         worse than the drift caveat — but gets a stale marker so setup_session
-        re-bootstraps it once it is no longer live.
+        re-bootstraps it once it is no longer live. A record that cannot be read
+        may be a live session, so it gets the marker too.
         """
-        if self._live_session_pids(account_num, email):
-            from claude_swap.session import mark_session_stale
+        from claude_swap.session import mark_session_stale, profile_is_quiescent
 
-            if not mark_session_stale(self._session_dir(account_num, email)):
+        session_dir = self._session_dir(account_num, email)
+        if not profile_is_quiescent(session_dir):
+            if not mark_session_stale(session_dir):
                 self._logger.error(
                     "Account %s's backup credentials changed but its live "
                     "session profile could not be marked stale; it may keep "
@@ -979,6 +983,18 @@ class ClaudeAccountSwitcher:
         if config_file.exists():
             config_file.unlink()
         self._delete_session_profile(account_num, email)
+
+    def map_directory(self, path: str, email: str, org_uuid: str) -> None:
+        """Map ``path`` to an account, unless the account is gone by now."""
+        from claude_swap.mappings import MappingStore
+
+        with FileLock(self.lock_file):
+            data = self._get_sequence_data() or {}
+            if self._find_account_slot(data, email, org_uuid) is None:
+                raise AccountNotFoundError(
+                    f"{email} was removed meanwhile; nothing was mapped"
+                )
+            MappingStore(self.backup_dir).set(path, email, org_uuid)
 
     def _prune_mappings(self, email: str, org_uuid: str) -> None:
         """Drop directory mappings for an identity that no longer has a slot.
@@ -2575,6 +2591,7 @@ class ClaudeAccountSwitcher:
         """Body of ``consume_backup_grant``; caller holds the consume lock."""
         from claude_swap.session import (
             is_session_stale,
+            profile_is_quiescent,
             read_session_credentials,
             session_dir_for,
             session_identity_drifted,
@@ -2657,8 +2674,8 @@ class ClaudeAccountSwitcher:
                     .get("organizationUuid", "")
                     or ""
                 )
-                if not self._live_session_pids(account_num, email):
-                    sdir = session_dir_for(self.backup_dir, account_num, email)
+                sdir = session_dir_for(self.backup_dir, account_num, email)
+                if profile_is_quiescent(sdir):
                     profile = read_session_credentials(sdir)
                     if (
                         profile
@@ -3215,15 +3232,15 @@ class ClaudeAccountSwitcher:
         """
         from claude_swap.session import scan_live_sessions
 
-        pids = self._live_session_pids(account_num, email)
+        session_dir = self._session_dir(account_num, email)
+        sessions, unreadable = scan_live_sessions(session_dir)
+        pids = [s.pid for s in sessions]
         if pids:
             raise SessionError(
                 f"Account-{account_num} ({email}) has a live session-mode Claude "
                 f"instance (PID {', '.join(map(str, pids))}). "
                 f"Exit it first, then retry {action}."
             )
-        session_dir = self._session_dir(account_num, email)
-        _, unreadable = scan_live_sessions(session_dir)
         if unreadable:
             raise SessionError(
                 f"Account-{account_num} ({email}) has {unreadable} session "
@@ -3244,13 +3261,22 @@ class ClaudeAccountSwitcher:
         from claude_swap.session import (
             clear_session_stale,
             delete_macos_keychain_entry,
+            mark_session_stale,
         )
 
         session_dir = self._session_dir(account_num, email)
         if not session_dir.exists():
+            clear_session_stale(session_dir)
             return
-        delete_macos_keychain_entry(session_dir)
+        entry_gone = delete_macos_keychain_entry(session_dir)
         (session_dir / ".credentials.json").unlink(missing_ok=True)
+        if not entry_gone:
+            mark_session_stale(session_dir)
+            self._logger.warning(
+                "The Keychain kept the old login of account %s's session "
+                "profile; left it marked for a re-bootstrap.", account_num,
+            )
+            return
         clear_session_stale(session_dir)
         self._logger.info(
             f"Invalidated session credentials for account {account_num}"
@@ -3275,8 +3301,8 @@ class ClaudeAccountSwitcher:
         /login re-pointed at another account (a different family, not a
         newer generation of this one); a profile flagged stale (the backup
         moved under it while it was live, and cswap has already decided it
-        re-bootstraps); and anything unreadable, because a read error is not
-        evidence of drift. An unreadable identity file is the one exception:
+        re-bootstraps) or one whose tokens Claude Code emptied; and anything
+        unreadable, because a read error is not evidence of drift. An unreadable identity file is the one exception:
         like ``session_identity_drifted`` it reads as "not drift" here, so
         the switch guard stays on its safe side; the adopting write, which
         needs positive evidence, checks the identity itself.
@@ -3291,7 +3317,11 @@ class ClaudeAccountSwitcher:
         if is_session_stale(session_dir):
             return None
         profile = read_session_credentials(session_dir)
-        if not profile or session_identity_drifted(session_dir, email, org_uuid):
+        if (
+            not profile
+            or holds_no_login(profile)
+            or session_identity_drifted(session_dir, email, org_uuid)
+        ):
             return None
         backup, unreadable = self._read_account_credentials_ex(account_num, email)
         if unreadable:
@@ -6267,7 +6297,8 @@ class ClaudeAccountSwitcher:
                     counts["sessions"] += 1
                 for ide in ide_instances:
                     name = ide_short_name(ide.ide_name)
-                    for folder in ide.workspace_folders:
+                    folders = ide.workspace_folders
+                    for folder in folders if isinstance(folders, list) else []:
                         key = (name, abbreviate_path(folder))
                         counts = groups.setdefault(key, {"sessions": 0, "ide": 0})
                         counts["ide"] += 1
@@ -7104,6 +7135,43 @@ class ClaudeAccountSwitcher:
             self._logger.debug(f"Profile resolution raised: {e!r}")
         return result
 
+    def _fallback_login_verdict(self, account_num: str, email: str, live: str) -> str:
+        """``"usable"``, ``"older"`` than the stored login, or ``"unknown"``.
+
+        Only a login from the plaintext file behind a failing Keychain is in
+        doubt: Claude Code may have renewed it in the Keychain alone.
+        """
+        if not getattr(self._active_verdict_tls, "last_read_degraded", False):
+            return "usable"
+        stored, unreadable = self._read_account_credentials_ex(account_num, email)
+        if unreadable:
+            return "unknown"
+        if not stored:
+            return "usable"
+        live_expiry, stored_expiry = (
+            (oauth.extract_oauth_data(creds) or {}).get("expiresAt")
+            for creds in (live, stored)
+        )
+        if live_expiry is None:
+            return "unknown"
+        try:
+            older = float(live_expiry) < float(stored_expiry or 0)
+        except (TypeError, ValueError):
+            return "usable"
+        return "older" if older else "usable"
+
+    def _set_aside_fallback_login(
+        self, live: str, verdict: str, account_num: str, resolved: dict | None
+    ) -> None:
+        """Keep a copy of ``live``, one per login however often this repeats."""
+        reasons = {"unknown": "not-comparable", "older": "older-than-stored"}
+        for entry_id, row in self._store._list_unclaimed_credentials().items():
+            if row.get("reason") in reasons.values() and (
+                self._store._read_unclaimed_credential(entry_id)[0] == live
+            ):
+                return
+        self._stash_live_credential(live, reasons[verdict], account_num, resolved)
+
     def _classify_outgoing_credential(
         self,
         current_account: str,
@@ -7799,7 +7867,39 @@ class ClaudeAccountSwitcher:
                     current_account, current_email, original_creds,
                     provenance, data,
                 )
-                if kind in ("foreign", "alien", "known-foreign"):
+                verdict = "usable"
+                if kind in ("unresolved", "own-family", "own-rotated"):
+                    verdict = self._fallback_login_verdict(
+                        current_account, current_email, original_creds
+                    )
+                if verdict != "usable":
+                    # A switch that fails on its target anyway must not leave
+                    # a copy behind.
+                    self._read_target_credentials(target_account, target_email)
+                    self._set_aside_fallback_login(
+                        original_creds, verdict, current_account,
+                        provenance.get("resolved"),
+                    )
+                    found = (
+                        "could not be compared with the stored one"
+                        if verdict == "unknown"
+                        else "expires earlier than the stored one"
+                    )
+                    self._write_account_config(
+                        current_account, current_email, original_config
+                    )
+                    msg = (
+                        "The macOS Keychain could not be read, and the login "
+                        f"found on disk {found}, so it was set aside. "
+                        f"Account-{current_account}'s stored backup was kept. "
+                        "If the account cannot authenticate after switching "
+                        "back, log in with Claude Code and run: cswap add"
+                    )
+                    if emit_output:
+                        warning(msg)
+                    else:
+                        warnings_out.append(msg)
+                elif kind in ("foreign", "alien", "known-foreign"):
                     # Positively not this slot's bytes: never into a slot;
                     # never silently destroyed. The safety copy (which raises
                     # on failure, aborting before the live store is

@@ -341,7 +341,7 @@ Examples:
         if not os.path.isdir(target):
             warning(f"Warning: {target} is not an existing directory (mapping it anyway)")
         previous = store.get(target)
-        store.set(target, email, org_uuid)
+        switcher.map_directory(target, email, org_uuid)
 
         shown = normalize_path(target)
         if previous and previous.get("email") != email:

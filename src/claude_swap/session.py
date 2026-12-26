@@ -256,21 +256,28 @@ def _keychain_account_name() -> str:
     return macos_keychain.keychain_account_name()
 
 
-def delete_macos_keychain_entry(session_dir: Path) -> None:
+def delete_macos_keychain_entry(session_dir: Path) -> bool:
     """Best-effort delete of a session profile's hashed keychain entry.
+
+    Returns False when the entry is known to still be there. A Keychain that
+    answers nothing at all returns True: Claude cannot read it either.
 
     No-op off macOS. Needed before seeding (Claude reads the keychain before
     the plaintext file, so a stale entry would shadow a fresh seed) and on
     profile removal (once the dir is gone the hashed name is unrecoverable).
     """
     if Platform.detect() != Platform.MACOS:
-        return
+        return True
+    entry = keychain_service_name(session_dir), _keychain_account_name()
     try:
-        macos_keychain.delete_password(
-            keychain_service_name(session_dir), _keychain_account_name()
-        )
+        macos_keychain.delete_password(*entry)
+        return True
     except macos_keychain.KEYCHAIN_ERRORS:
-        pass  # best-effort; absent entry is already success (rc 44)
+        pass
+    try:
+        return macos_keychain.get_password(*entry) is None
+    except macos_keychain.KEYCHAIN_ERRORS:
+        return True
 
 
 def read_session_credentials(session_dir: Path) -> str | None:
@@ -807,8 +814,10 @@ class SessionManager:
             # another `cswap run` may have bootstrapped while we waited.
             if is_session_stale(session_dir) and profile_is_quiescent(session_dir):
                 self.switcher._invalidate_session_credentials(account_num, email)
-                clear_session_stale(session_dir)
-            if self._is_session_valid(session_dir, email, org_uuid):
+                stale = is_session_stale(session_dir)
+            else:
+                stale = False
+            if not stale and self._is_session_valid(session_dir, email, org_uuid):
                 # Valid, but possibly not on the generation WE just paid for.
                 # The consume above runs outside this lock (it POSTs), so a
                 # peer `cswap run` can bootstrap while we wait — and its
@@ -838,6 +847,7 @@ class SessionManager:
 
             self.switcher._ensure_no_live_session(account_num, email, retry)
             self._bootstrap(session_dir, account_num, email, org_uuid)
+            clear_session_stale(session_dir)
             self._sync_sharing(session_dir, share, share_history)
 
             verdict = self._session_validity(session_dir, email, org_uuid)
@@ -905,7 +915,14 @@ class SessionManager:
         """Seed the session profile from backup storage. Caller holds the lock."""
         # Claude reads the keychain before the plaintext file — a stale hashed
         # entry from an earlier profile at this path would shadow the seed.
-        delete_macos_keychain_entry(session_dir)
+        if not delete_macos_keychain_entry(session_dir):
+            raise SessionError(
+                f"The macOS Keychain still holds an earlier login for "
+                f"Account-{account_num}'s session profile and refused to "
+                f"delete it, so claude would start with that login. Delete "
+                f"\"{keychain_service_name(session_dir)}\" in Keychain "
+                f"Access, then retry."
+            )
 
         creds, unreadable = self.switcher._read_account_credentials_ex(
             account_num, email
@@ -953,12 +970,7 @@ class SessionManager:
         # `theme` key is load-bearing: claude shows onboarding when
         # `!config.theme || !config.hasCompletedOnboarding`.
         config_path = session_dir / ".claude.json"
-        existing: dict = {}
-        if config_path.exists():
-            try:
-                existing = json.loads(config_path.read_text(encoding="utf-8")) or {}
-            except (json.JSONDecodeError, OSError):
-                existing = {}
+        existing = self._load_json_object(config_path) or {}
         existing["oauthAccount"] = oauth_account
         existing["hasCompletedOnboarding"] = True
         existing.setdefault("theme", config_data.get("theme") or "dark")
@@ -1118,7 +1130,16 @@ class SessionManager:
         )
         source_root = Path.home() / ".claude"
         manifest_path = session_dir / SHARE_MANIFEST
+        use_symlinks = self.switcher.platform != Platform.WINDOWS
         managed = self._read_manifest(manifest_path)
+        if use_symlinks and self._manifest_mode(manifest_path) != "copy":
+            # Everything we created here is a link; anything else under a
+            # listed name is the user's replacement.
+            managed = [
+                name for name in managed
+                if (session_dir / name).is_symlink()
+                or not (session_dir / name).exists()
+            ]
 
         # A flag turned off since last launch: remove the links we created
         # for it (never plain files/dirs the user accumulated themselves).
@@ -1135,7 +1156,6 @@ class SessionManager:
             manifest_path.unlink(missing_ok=True)
             return
 
-        use_symlinks = self.switcher.platform != Platform.WINDOWS
         new_managed: list[str] = []
 
         for name in active_items:
@@ -1547,13 +1567,16 @@ class SessionManager:
 
     @staticmethod
     def _read_manifest(manifest_path: Path) -> list[str]:
-        try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            items = data.get("items", [])
-            # Only ever act on names we could have created.
-            return [i for i in items if i in SHARED_ITEMS + HISTORY_ITEMS]
-        except (OSError, json.JSONDecodeError, AttributeError):
+        items = (SessionManager._load_json_object(manifest_path) or {}).get("items")
+        if not isinstance(items, list):
             return []
+        # Only ever act on names we could have created.
+        return [i for i in items if i in SHARED_ITEMS + HISTORY_ITEMS]
+
+    @staticmethod
+    def _manifest_mode(manifest_path: Path) -> str | None:
+        data = SessionManager._load_json_object(manifest_path) or {}
+        return data.get("mode")
 
     def _write_manifest(self, manifest_path: Path, items: list[str]) -> None:
         mode = "symlink" if self.switcher.platform != Platform.WINDOWS else "copy"
