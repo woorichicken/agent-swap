@@ -88,6 +88,15 @@ class CodexSlot:
     path: Path
 
 
+@dataclass(frozen=True)
+class UnreadableSlot:
+    """A saved file that is there but gives no login; ``reason`` is for people."""
+
+    number: int
+    reason: str
+    path: Path
+
+
 def auth_path() -> Path:
     return paths.get_codex_home() / AUTH_FILENAME
 
@@ -201,21 +210,37 @@ def _auth_lock(*, wait: bool = True) -> Iterator[None]:
             yield
 
 
-def list_slots() -> list[CodexSlot]:
+def read_store() -> tuple[list[CodexSlot], list[UnreadableSlot]]:
+    """The saved logins, and the saved files no login can be read from."""
     directory = store_dir()
     if not directory.is_dir():
-        return []
-    slots = []
+        return [], []
+    slots, unreadable = [], []
     for path in directory.iterdir():
         match = SLOT_FILE_PATTERN.match(path.name)
         if not match:
             continue
+        number = int(match.group(1))
         try:
-            identity = identity_of(path.read_bytes())
-        except (OSError, CodexAccountError):
+            slots.append(CodexSlot(number, identity_of(path.read_bytes()), path))
+        except FileNotFoundError:
             continue
-        slots.append(CodexSlot(int(match.group(1)), identity, path))
-    return sorted(slots, key=lambda slot: slot.number)
+        except OSError as exc:
+            unreadable.append(UnreadableSlot(number, exc.strerror or type(exc).__name__, path))
+        except CodexAccountError:
+            unreadable.append(UnreadableSlot(number, "damaged file", path))
+    return (sorted(slots, key=lambda slot: slot.number),
+            sorted(unreadable, key=lambda slot: slot.number))
+
+
+def list_slots() -> list[CodexSlot]:
+    return read_store()[0]
+
+
+def _unreadable_slot(target: str) -> UnreadableSlot | None:
+    if not target.isdigit():
+        return None
+    return next((slot for slot in read_store()[1] if slot.number == int(target)), None)
 
 
 def live_identity(*, strict: bool = False) -> CodexIdentity | None:
@@ -345,6 +370,10 @@ def resolve(target: str, slots: list[CodexSlot] | None = None) -> CodexSlot:
             raise CodexAccountError(f"{target} matches several saved logins; use the number")
         match = matches[0] if matches else None
     if match is None:
+        unreadable = _unreadable_slot(target)
+        if unreadable is not None:
+            raise CodexAccountError(
+                f"saved login {unreadable.number} is unreadable ({unreadable.reason})")
         raise CodexAccountError(f"no saved Codex login matches {target!r}")
     return match
 
@@ -409,16 +438,18 @@ def _switch_locked(destination: CodexSlot) -> CodexSlot:
     return destination
 
 
-def remove(target: str) -> CodexSlot:
+def remove(target: str) -> CodexSlot | UnreadableSlot:
+    """Delete one saved login. An unreadable one can only be named by its number."""
     with _auth_lock():
-        slot = resolve(target)
+        slot = _unreadable_slot(target) or resolve(target)
         try:
             live = live_identity(strict=True)
         except CodexAuthUnreadableError as exc:
             raise CodexAccountError(
                 f"cannot tell which login is live ({exc}); not removing any"
             ) from exc
-        if live is not None and live.key == slot.identity.key:
+        if (isinstance(slot, CodexSlot)
+                and live is not None and live.key == slot.identity.key):
             raise CodexAccountError("that login is the live one; switch away before removing it")
         slot.path.unlink()
     return slot

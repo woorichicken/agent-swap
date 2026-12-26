@@ -1346,16 +1346,21 @@ Examples:
             return
         if args.action == "remove":
             slot = codex_accounts.remove(args.target)
-            print(f"Removed Codex login {slot.number}: {mask(slot.identity.email)}")
+            removed = (mask(slot.identity.email) if isinstance(slot, codex_accounts.CodexSlot)
+                       else f"unreadable ({slot.reason})")
+            print(f"Removed Codex login {slot.number}: {removed}")
             return
         usage = codex_accounts.read_all_usage()
         live = codex_accounts.live_identity()
-        slots = codex_accounts.list_slots()
+        slots, unreadable = codex_accounts.read_store()
         usage = codex_accounts.readings_of(slots, usage)
         now = time.time()
-        if not slots:
+        if not slots and not unreadable:
             print("No saved Codex logins. Run `aswap codex add` to save the current one.")
-        for slot in slots:
+        for slot in sorted([*slots, *unreadable], key=lambda slot: slot.number):
+            if isinstance(slot, codex_accounts.UnreadableSlot):
+                print(f"  {slot.number}: unreadable ({slot.reason})")
+                continue
             active = live is not None and live.key == slot.identity.key
             marker = "*" if active else " "
             usage_text = codex_accounts.format_usage(
@@ -1367,6 +1372,9 @@ Examples:
             slot.identity.key == live.key for slot in slots
         ):
             print(f"  current login {mask(live.email)} is not saved — run `aswap codex add`")
+        if unreadable:
+            print("Unreadable logins are kept until you delete them with "
+                  "`aswap codex remove NUM`.")
     except (codex_accounts.CodexAccountError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
