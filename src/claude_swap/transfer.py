@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from claude_swap import __version__
-from claude_swap.credentials import looks_like_api_key
+from claude_swap.credentials import holds_no_login, looks_like_api_key
 from claude_swap.exceptions import (
     ConfigError,
     CredentialReadError,
@@ -23,14 +23,19 @@ from claude_swap.exceptions import (
 from claude_swap.fsutil import atomic_write_text
 from claude_swap.json_output import SCHEMA_VERSION as JSON_SCHEMA_VERSION
 from claude_swap.json_output import usage_from_json
+from claude_swap.locking import FileLock
 from claude_swap.models import Platform, get_timestamp, normalize_alias
 from claude_swap.oauth import credential_fingerprint
+from claude_swap.session import read_session_identity
 
 if TYPE_CHECKING:
     from claude_swap.switcher import ClaudeAccountSwitcher
 
 
 FORMAT_VERSION = 1
+
+# The longest file name an account is stored under has to fit in one.
+_NAME_MAX_BYTES = 255
 
 _PLATFORM_TAG = {
     Platform.MACOS: "macos",
@@ -77,6 +82,11 @@ def _validate_imported_account(switcher: ClaudeAccountSwitcher, account: dict) -
             f"invalid slot number in imported account ({email}): {raw_number!r}"
         )
 
+    if len(f".claude-config-{raw_number}-{email}.json".encode()) > _NAME_MAX_BYTES:
+        raise TransferError(
+            f"slot number and email in imported account are too long: {email[:40]}…"
+        )
+
     # Org/uuid/added must be strings (or absent). A list/dict here would
     # otherwise blow up downstream (unhashable in seen_keys, broken composite
     # key matching, garbage in sequence.json).
@@ -95,6 +105,23 @@ def _validate_imported_account(switcher: ClaudeAccountSwitcher, account: dict) -
             raise TransferError(f"invalid alias for {email}: {e}") from e
 
     return email, str(raw_number)
+
+
+def _names_another_account(config: dict, email: str, org_uuid: str) -> bool:
+    """Whether a config contradicts the account. What it leaves out does not."""
+    identity = config.get("oauthAccount")
+    if not isinstance(identity, dict):
+        return False
+    named_email = identity.get("emailAddress") or email
+    named_org = identity.get("organizationUuid") or org_uuid
+    return named_email != email or bool(org_uuid and named_org != org_uuid)
+
+
+def _leave_out(num: str, email: str, problem: str, asked_for: bool) -> None:
+    """Refuse an account asked for by name; a full export only skips it."""
+    if asked_for:
+        raise TransferError(f"Account-{num} ({email}): {problem}")
+    _eprint(f"Skipping Account-{num} ({email}): {problem}")
 
 
 def _atomic_write_file(path: Path, content: str) -> None:
@@ -175,6 +202,54 @@ def export_accounts(
         TransferError: malformed/missing data, unknown account.
         CredentialReadError: failed to read credentials.
     """
+    switcher._setup_directories()
+    switcher._get_sequence_data_migrated()  # takes the same lock when needed
+    with FileLock(switcher.lock_file):
+        sequence_data, accounts_payload = _collect_accounts(switcher, account, full)
+
+    if not accounts_payload:
+        raise TransferError(
+            "no exportable accounts — all managed slots are missing stored "
+            "credentials/config. Re-add with: cswap add --slot <number>"
+        )
+
+    # Only carry activeAccountNumber if that slot is actually present in the
+    # payload — otherwise import would reference an account that isn't there
+    # (e.g., the recorded active slot was skipped due to missing backup).
+    recorded_active = sequence_data.get("activeAccountNumber")
+    exported_nums = {a["number"] for a in accounts_payload}
+    active_in_payload = (
+        recorded_active if recorded_active in exported_nums else None
+    )
+
+    envelope = {
+        "version": FORMAT_VERSION,
+        "exportedAt": get_timestamp(),
+        "exportedFrom": _PLATFORM_TAG.get(switcher.platform, "unknown"),
+        "swapVersion": __version__,
+        "encrypted": False,
+        "activeAccountNumber": active_in_payload,
+        "accounts": accounts_payload,
+    }
+
+    serialized = json.dumps(envelope, indent=2)
+
+    if destination == "-":
+        sys.stdout.write(serialized)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        return
+
+    out_path = Path(destination).expanduser()
+    _atomic_write_file(out_path, serialized + "\n")
+    _eprint(f"Exported {len(accounts_payload)} account(s) to {out_path}")
+
+
+def _collect_accounts(
+    switcher: ClaudeAccountSwitcher, account: str | None, full: bool
+) -> tuple[dict, list[dict[str, Any]]]:
+    """The account list and its export entries; the caller holds
+    ``switcher.lock_file``, so no switch lands between a name and its login."""
     sequence_data = switcher._get_sequence_data_migrated()
     if not sequence_data or not sequence_data.get("accounts"):
         raise TransferError("no accounts to export — run cswap add first")
@@ -227,6 +302,10 @@ def export_accounts(
                     "(a locked Keychain or a file permission) — nothing was "
                     "exported, so an earlier export file is unchanged"
                 )
+            # A session renews its own copy, which spends the stored one.
+            renewed = switcher._session_profile_ahead(num, email, org_uuid)
+            if renewed and read_session_identity(switcher._session_dir(num, email)):
+                creds_text = renewed
             config_text = switcher._read_account_config(num, email)
             if not creds_text or not config_text:
                 if explicit_account:
@@ -244,9 +323,27 @@ def export_accounts(
                 )
                 continue
 
+        if holds_no_login(creds_text):
+            _leave_out(
+                num, email, "its login is empty — log in to it again, then run: "
+                "cswap add", explicit_account,
+            )
+            continue
+
         config_obj = _parse_payload(config_text, f"config for {email}")
+        if is_active and switcher._get_current_account() != current_identity:
+            raise TransferError(
+                "the login in Claude Code changed while exporting — nothing was "
+                "written, run the export again"
+            )
         if not full:
             config_obj = _slim_config(config_obj, f"config for {email}")
+        if _names_another_account(config_obj, email, org_uuid):
+            _leave_out(
+                num, email, "the config saved with it belongs to another account "
+                "— log in to it again, then run: cswap add", explicit_account,
+            )
+            continue
 
         # API-key accounts store the credential as a raw ``sk-ant-…`` string,
         # not OAuth JSON — carry it verbatim (and tag the kind) so the JSON parse
@@ -274,42 +371,7 @@ def export_accounts(
             entry["alias"] = record["alias"]
         accounts_payload.append(entry)
 
-    if not accounts_payload:
-        raise TransferError(
-            "no exportable accounts — all managed slots are missing stored "
-            "credentials/config. Re-add with: cswap add --slot <number>"
-        )
-
-    # Only carry activeAccountNumber if that slot is actually present in the
-    # payload — otherwise import would reference an account that isn't there
-    # (e.g., the recorded active slot was skipped due to missing backup).
-    recorded_active = sequence_data.get("activeAccountNumber")
-    exported_nums = {a["number"] for a in accounts_payload}
-    active_in_payload = (
-        recorded_active if recorded_active in exported_nums else None
-    )
-
-    envelope = {
-        "version": FORMAT_VERSION,
-        "exportedAt": get_timestamp(),
-        "exportedFrom": _PLATFORM_TAG.get(switcher.platform, "unknown"),
-        "swapVersion": __version__,
-        "encrypted": False,
-        "activeAccountNumber": active_in_payload,
-        "accounts": accounts_payload,
-    }
-
-    serialized = json.dumps(envelope, indent=2)
-
-    if destination == "-":
-        sys.stdout.write(serialized)
-        sys.stdout.write("\n")
-        sys.stdout.flush()
-        return
-
-    out_path = Path(destination).expanduser()
-    _atomic_write_file(out_path, serialized + "\n")
-    _eprint(f"Exported {len(accounts_payload)} account(s) to {out_path}")
+    return sequence_data, accounts_payload
 
 
 def import_accounts(
@@ -340,7 +402,7 @@ def import_accounts(
 
     try:
         envelope = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:  # also a number with too many digits to parse
         raise TransferError(f"export file is not valid JSON: {exc}")
 
     if not isinstance(envelope, dict):
@@ -362,6 +424,16 @@ def import_accounts(
     if not isinstance(accounts, list) or not accounts:
         raise TransferError("export file has no accounts to import")
 
+    switcher._setup_directories()
+    switcher._get_sequence_data_migrated()  # takes the same lock when needed
+    with FileLock(switcher.lock_file):
+        _import_envelope(switcher, envelope, accounts, force)
+
+
+def _import_envelope(
+    switcher: ClaudeAccountSwitcher, envelope: dict, accounts: list, force: bool
+) -> None:
+    """Body of :func:`import_accounts`; the caller holds ``switcher.lock_file``."""
     # Pass 1: validate every account before any writes. A malformed account
     # later in the list must not leave earlier accounts half-imported.
     local_data = switcher._get_sequence_data_migrated() or {}
@@ -373,6 +445,7 @@ def import_accounts(
         if acc.get("alias")
     }
     normalized: list[dict[str, Any]] = []
+    left_out: list[str] = []
     seen_keys: set[tuple[str, str]] = set()
     seen_aliases: set[str] = set()
     for raw in accounts:
@@ -398,6 +471,17 @@ def import_accounts(
                     f"credentials for {email} must be a JSON object"
                 )
             creds_text = json.dumps(creds_obj)
+            if holds_no_login(creds_text):
+                left_out.append(
+                    f"{email}: the file holds no login for it — export it again "
+                    "after logging in"
+                )
+                continue
+        if _names_another_account(config_obj, email, org_uuid):
+            left_out.append(
+                f"{email}: the config saved with it belongs to another account"
+            )
+            continue
         key = (email, org_uuid)
         if key in seen_keys:
             raise TransferError(
@@ -436,13 +520,17 @@ def import_accounts(
             }
         )
 
+    if not normalized:
+        raise TransferError("nothing to import — " + "; ".join(left_out))
+    for reason in left_out:
+        _eprint(f"Skipped {reason}")
+
     # Pass 2: writes. Validation is complete; remaining failures (disk I/O,
     # keyring) are environmental and don't reflect on the file's integrity.
-    switcher._setup_directories()
     switcher._init_sequence_file()
 
     imported = 0
-    skipped = 0
+    skipped = len(left_out)
     overwritten = 0
     replaced = 0
     written_slots: set[str] = set()
@@ -559,6 +647,7 @@ def import_accounts(
             "organizationUuid": entry["org_uuid"],
             "organizationName": entry["org_name"],
             "added": entry["added"],
+            **switcher._user_settings_of(data, entry["email"], entry["org_uuid"]),
         }
         if entry["kind"] == "api_key":
             new_record["kind"] = "api_key"
