@@ -11,14 +11,14 @@ import { fileURLToPath } from 'node:url'
 
 const manifest = () => JSON.parse(readFileSync(new URL('../climanager-plugin.json', import.meta.url), 'utf8'))
 
-function start(t, data, script = '/bin/cat "$HOME/result"') {
+function start(t, data, script = '/bin/cat "$HOME/result"', args = []) {
   const entry = new URL('../' + manifest().server, import.meta.url)
   const dir = mkdtempSync(join(tmpdir(), 'aswap-climanager-'))
   const shell = join(dir, 'login')
   writeFileSync(shell, '#!/bin/sh\n[ "$1" = -l ] && [ "$2" = -c ] || exit 1\nexec /bin/sh -c "$3"', { mode: 0o700 })
   writeFileSync(join(dir, 'aswap'), '#!/bin/sh\necho "$@" >> "$HOME/calls"\n' + script, { mode: 0o700 })
   writeFileSync(join(dir, 'result'), JSON.stringify(data))
-  const child = spawn(process.execPath, [fileURLToPath(entry)], { env: { SHELL: shell, PATH: dir, HOME: dir } })
+  const child = spawn(process.execPath, [fileURLToPath(entry), ...args], { env: { SHELL: shell, PATH: dir, HOME: dir, NODE: process.execPath } })
   const closed = once(child, 'close')
   const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   let stderr = ''
@@ -31,6 +31,8 @@ function start(t, data, script = '/bin/cat "$HOME/result"') {
     assert.equal(stderr, '')
   })
   return {
+    dir,
+    child,
     send(id, method = 'usage.read') {
       child.stdin.write(JSON.stringify({ id, method, params: null }) + '\n')
     },
@@ -120,7 +122,7 @@ test('no valid usage is an empty list', { timeout: 5000 }, async t => {
     schemaVersion: 1, accounts: [null, { usage: { sevenDay: { pct: -1 } } }],
     otherAgents: {
       codex: { status: 'unavailable', primary: window },
-      devin: { status: 'ok', daily: { usedPercent: 101 } },
+      devin: { status: 'ok', daily: { usedPercent: '45' } },
       muse: { status: 'ok', allowance: null, today: { requests: 40 } },
     },
   })
@@ -155,3 +157,87 @@ test('closing stdin stops a pending command immediately', { timeout: 3000 }, asy
   while (!server.calls()) await delay(10, undefined, { signal: t.signal })
   await server.close()
 })
+
+test('M1: show a non-ok account even without any windows', async t => {
+  const server = start(t, { schemaVersion: 1, accounts: [
+    { alias: 'work', active: true, usageStatus: 'token_expired', usage: null },
+    { alias: 'empty', usageStatus: 'ok', usage: {} },
+  ] })
+  server.send(1)
+  const { services } = (await server.receive()).result
+  assert.deepEqual(services, [{
+    name: 'Claude Code', agent: 'claude',
+    rows: [{ label: 'work', active: true, status: 'token_expired', windows: [] }],
+  }])
+})
+
+test('M3: cap overages and discard negative and nonnumeric values', async t => {
+  const server = start(t, { schemaVersion: 1, accounts: [
+    { alias: 'full', usage: { fiveHour: { pct: 100.4 }, sevenDay: { pct: -1 } } },
+  ], otherAgents: { codex: { status: 'ok', primary: { usedPercent: 101 }, secondary: { usedPercent: '50' } } } })
+  server.send(1)
+  const { services } = (await server.receive()).result
+  assert.deepEqual(services.map(s => s.rows[0].windows.map(w => w.usedPercent)), [[100], [100]])
+})
+
+const shortLimits = ['--test-limits', '250', '2500']
+
+test('M2: the first reply times out, the late result supplies the next read', { timeout: 5000 }, async t => {
+  const server = start(t, { schemaVersion: 1, accounts: [{ alias: 'team', usage: { sevenDay } }] },
+    '/bin/sleep 1; /bin/cat "$HOME/result"', shortLimits)
+  server.send(1)
+  assert.ok((await server.receive()).error?.message)
+  server.send(2)
+  assert.ok((await server.receive()).error?.message)
+  await delay(1350)
+  server.send(3)
+  assert.equal((await server.receive()).result.services[0].rows[0].label, 'team')
+  assert.equal(server.calls(), 'list --json\n')
+})
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    if (error.code === 'ESRCH') return false
+    throw error
+  }
+}
+
+for (const end of ['limit', 'stdin', 'SIGTERM', 'SIGKILL']) {
+  test(`M2: ${end} cleans up a grandchild in a new session and spares unrelated processes`, { timeout: 8000 }, async t => {
+    const server = start(t, {}, 'exec "$NODE" "$HOME/fake.mjs" parent', shortLimits)
+    const fake = join(server.dir, 'fake.mjs')
+    const ids = join(server.dir, 'pids')
+    writeFileSync(fake, `
+      import { spawn } from 'node:child_process'
+      import { existsSync, writeFileSync } from 'node:fs'
+      if (process.argv[2] === 'parent') {
+        const grandchild = spawn(process.execPath, [process.argv[1], 'grandchild'], { detached: true, stdio: 'ignore' })
+        writeFileSync(process.env.HOME + '/pids', JSON.stringify([process.pid, grandchild.pid]))
+      }
+      const deadline = Date.now() + 10000
+      setInterval(() => {
+        if (!existsSync(process.argv[1]) || Date.now() > deadline) process.exit(0)
+      }, 40)
+    `)
+    const unrelated = spawn(process.execPath, [fake, 'unrelated'], { detached: true, stdio: 'ignore', env: {} })
+    const unrelatedClosed = once(unrelated, 'close')
+    t.after(async () => {
+      if (unrelated.exitCode === null) unrelated.kill()
+      await unrelatedClosed
+    })
+    server.send(1)
+    while (!existsSync(ids)) await delay(20, undefined, { signal: t.signal })
+    const [parent, grandchild] = JSON.parse(readFileSync(ids, 'utf8'))
+    assert.ok(alive(parent) && alive(grandchild))
+    if (end === 'stdin') await server.close()
+    else if (end !== 'limit') server.child.kill(end)
+    const deadline = Date.now() + (end === 'limit' ? 4000 : 1600)
+    while (Date.now() < deadline && (alive(parent) || alive(grandchild))) await delay(30)
+    assert.equal(alive(parent), false, 'aswap still running')
+    assert.equal(alive(grandchild), false, 'detached grandchild still running')
+    assert.equal(alive(unrelated.pid), true)
+  })
+}

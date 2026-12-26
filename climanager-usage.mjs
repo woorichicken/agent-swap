@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process'
+import { execFileSync, fork, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
 
 function labelOf(value) {
   if (typeof value !== 'string') return undefined
@@ -19,8 +20,8 @@ function iso(value) {
 
 function usageWindow(label, value, usedPercent = value?.usedPercent) {
   if (usedPercent == null && Number.isFinite(value?.remainingPercent)) usedPercent = 100 - value.remainingPercent
-  if (!Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) return null
-  return { label, usedPercent, resetsAt: iso(value?.resetsAt) }
+  if (!Number.isFinite(usedPercent) || usedPercent < 0) return null
+  return { label, usedPercent: Math.min(100, usedPercent), resetsAt: iso(value?.resetsAt) }
 }
 
 function claudeRow(account) {
@@ -63,7 +64,7 @@ function parseList(stdout) {
   if (data?.schemaVersion !== 1 || 'error' in data || !Array.isArray(data.accounts)) throw new Error('Invalid list')
   const services = []
   function add(name, candidates, agent) {
-    const rows = candidates.filter(row => row.windows.length)
+    const rows = candidates.filter(row => row.windows.length || (row.status && row.status !== 'ok'))
     if (rows.length) services.push({ name, agent, rows })
   }
   add('Claude Code', data.accounts.map(claudeRow), 'claude')
@@ -96,49 +97,127 @@ function parseList(stdout) {
   return { readAt: new Date().toISOString(), services }
 }
 
-let child
-let cached
-let expiresAt = 0
-let closing = false
+const FAILURE = { error: { message: 'Could not read agent-swap usage.' } }
 
-function readUsage() {
-  if (child || Date.now() < expiresAt) return cached
-  cached = new Promise(resolve => {
-    child = execFile(process.env.SHELL || '/bin/zsh', ['-l', '-c', 'exec aswap list --json'], {
-      timeout: 12_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
-    }, (error, stdout) => {
-      child = undefined
-      expiresAt = Date.now() + 60_000
-      try {
-        if (!error) return resolve({ result: parseList(stdout) })
-      } catch {}
-      resolve({ error: { message: 'Could not read agent-swap usage.' } })
-    })
-    child.stdin?.end()
+function processTable() {
+  const table = new Map()
+  const output = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,lstart='], {
+    encoding: 'utf8', timeout: 600, maxBuffer: 4 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'], env: { LC_ALL: 'C' },
   })
-  return cached
-}
-
-const input = createInterface({ input: process.stdin })
-input.on('line', async line => {
-  let request
-  try {
-    request = JSON.parse(line)
-  } catch {
-    return
+  for (const line of output.split('\n')) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)
+    if (match) table.set(Number(match[1]), { ppid: Number(match[2]), start: match[3] })
   }
-  if (!Number.isSafeInteger(request?.id)) return
-  const reply = request.method === 'usage.read' ? await readUsage() : { error: { message: 'Unknown method.' } }
-  if (!closing) process.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\n')
-})
-
-function stop() {
-  closing = true
-  child?.stdout?.destroy()
-  child?.stderr?.destroy()
-  child?.kill('SIGKILL')
-  process.stdin.destroy()
+  return table
 }
 
-input.on('close', stop)
-process.on('SIGTERM', stop)
+function stopTree(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
+  try {
+    const original = processTable()
+    const current = processTable()
+    const verified = []
+    function collect(pid, parent) {
+      const before = original.get(pid)
+      const after = current.get(pid)
+      if (before?.ppid !== parent || after?.ppid !== parent || before.start !== after.start) return
+      for (const [id, row] of original) if (row.ppid === pid) collect(id, pid)
+      verified.push(pid)
+    }
+    collect(child.pid, process.pid)
+    for (const pid of verified) {
+      try { process.kill(pid, 'SIGKILL') } catch {}
+    }
+  } catch {
+    child.kill('SIGKILL')
+  }
+}
+
+function collectUsage(limitMs) {
+  const child = spawn(process.env.SHELL || '/bin/zsh', ['-l', '-c', 'exec aswap list --json'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+  })
+  let stopped = false
+  let output = ''
+  function stop() {
+    if (stopped) return
+    stopped = true
+    stopTree(child)
+    child.stdout.destroy()
+  }
+  const timer = setTimeout(stop, limitMs)
+  process.once('disconnect', stop)
+  process.once('SIGTERM', stop)
+  child.on('error', stop)
+  child.stdout.setEncoding('utf8').on('data', chunk => {
+    output += chunk
+    if (output.length > 1024 * 1024) stop()
+  })
+  child.on('close', code => {
+    clearTimeout(timer)
+    process.off('disconnect', stop)
+    if (!process.connected) return
+    let reply = FAILURE
+    if (!stopped && code === 0) {
+      try { reply = { result: parseList(output) } } catch {}
+    }
+    process.send(reply, () => {
+      if (process.connected) process.disconnect()
+    })
+  })
+}
+
+function serve(replyMs, limitMs) {
+  let worker
+  let pending
+  let cached
+  let expiresAt = 0
+  let closing = false
+
+  function readUsage() {
+    if (worker) return pending
+    if (Date.now() < expiresAt) return cached
+    worker = fork(fileURLToPath(import.meta.url), ['--collect', String(limitMs)], { silent: true, execArgv: [] })
+    pending = new Promise(resolve => {
+      const deadline = setTimeout(() => resolve(FAILURE), replyMs).unref()
+      let reply = FAILURE
+      worker.once('message', value => { reply = value })
+      worker.once('error', () => resolve(FAILURE))
+      worker.once('close', () => {
+        clearTimeout(deadline)
+        worker = undefined
+        expiresAt = Date.now() + 60_000
+        cached = reply
+        resolve(reply)
+      })
+    })
+    return pending
+  }
+
+  const input = createInterface({ input: process.stdin })
+  input.on('line', async line => {
+    let request
+    try {
+      request = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (closing || !Number.isSafeInteger(request?.id)) return
+    const reply = request.method === 'usage.read' ? await readUsage() : { error: { message: 'Unknown method.' } }
+    if (!closing) process.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\n')
+  })
+
+  function stop() {
+    closing = true
+    if (worker?.connected) worker.disconnect()
+    process.stdin.destroy()
+  }
+
+  input.on('close', stop)
+  process.on('SIGTERM', stop)
+}
+
+if (process.argv[2] === '--collect' && process.send) collectUsage(Number(process.argv[3]))
+else if (process.argv[2] === '--test-limits') serve(Number(process.argv[3]), Number(process.argv[4]))
+else serve(12_000, 45_000)
