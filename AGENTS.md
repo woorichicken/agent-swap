@@ -10,7 +10,7 @@ Before proposing a new mechanism for another agent (Codex, BytePlus, ...), read 
 
 ## Codex logins
 
-- Usage per saved login (`read_slot_usage`) uses the stored access token only and never refreshes. Codex rotates refresh tokens, so a refresh from agent-swap would invalidate the saved copy. An expired token shows "token expired — switch to it to renew".
+- Usage per saved login (`read_slot_usage`) uses the stored access token only and never refreshes. Codex rotates refresh tokens, so a refresh from agent-swap would invalidate the saved copy. An expired token shows "token expired — switch to it to renew" ("run codex to renew it" for the login in use).
 - `codex login` fails when `CODEX_HOME` points to a folder that does not exist. Create it first: `mkdir -m 700 ~/.codex-login-new`.
 
 ## Running Codex sessions do not follow a switch (checked 2026-12-15)

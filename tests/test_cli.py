@@ -2038,3 +2038,10 @@ def test_an_empty_value_fails_instead_of_doing_nothing(temp_home, monkeypatch, c
 
     assert exc.value.code not in (0, None)
     assert capsys.readouterr().err
+
+
+def test_unclaimed_words_separate_your_own_accounts_from_unknown_logins():
+    for reason in ("foreign", "known-foreign"):
+        assert cli.unclaimed_reason_words(reason).startswith("a saved account's login")
+    assert cli.unclaimed_reason_words("alien").startswith(
+        "a login that is not one of your accounts")

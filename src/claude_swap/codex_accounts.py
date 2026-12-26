@@ -528,13 +528,13 @@ def readings_of(slots: list[CodexSlot], usage_by_number: dict[int, dict]) -> dic
     }
 
 
-def format_usage(usage: dict | None, now: float) -> str:
+def format_usage(usage: dict | None, now: float, *, live: bool = False) -> str:
     from claude_swap.agent_usage import _headline_window
 
     if not usage:
         return ""
     if usage.get("status") == "token_expired":
-        return "token expired — switch to it to renew"
+        return f"token expired — {'run codex to renew it' if live else 'switch to it to renew'}"
     if usage.get("status") != "ok":
         return "unavailable"
     parts = [
@@ -553,6 +553,19 @@ def _peak_percent(usage: dict | None, threshold: float) -> float | None:
     if usage.get("partial") and (peak is None or peak < threshold):
         return None
     return peak
+
+
+def unread_reason(usage: dict | None, threshold: float) -> str | None:
+    """Why auto-switch could not use this reading, or None when it could."""
+    if _peak_percent(usage, threshold) is not None:
+        return None
+    if not usage:
+        return "not read"
+    if usage.get("status") == "token_expired":
+        return "token expired"
+    if usage.get("partial"):
+        return "one of its limits came without a value"
+    return usage.get("reason") or "no limits reported"
 
 
 def pick_auto_target(

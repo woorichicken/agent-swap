@@ -7876,3 +7876,27 @@ class TestAccountInUseRestingOnA429:
         harness.clock.advance(200.0)
         ticks(harness.settings.unhealthy_ticks)
         assert harness.active_number() == 2
+
+
+class TestWhichErrorsNeedAPerson:
+    @pytest.mark.parametrize("status, needs_person", [
+        ("store-unmirrored", True),
+        ("invalid_client", True),
+        ("stash-unreadable", None),
+        ("consume-busy", False),
+        ("transient", False),
+    ])
+    def test_by_the_reason_no_target_could_be_freshened(
+        self, harness, status, needs_person
+    ):
+        with patch.object(harness.engine, "_freshen_target", return_value=status):
+            outcome = harness.tick_with_usage({
+                num: {"five_hour": {"pct": pct}, "seven_day": {"pct": 10.0}}
+                for num, pct in (("1", 95.0), ("2", 10.0), ("3", 10.0))
+            })
+
+        assert outcome is TickOutcome.ERROR
+        error = harness.events[-1]
+        assert error.kind == "error"
+        assert error.needs_person is needs_person
+        assert set(error._fields()) == {"message", "transient"}

@@ -1169,3 +1169,47 @@ def test_add_from_takes_a_file_not_known_to_be_older(saved_and_file, stamp):
 
     assert (again.number, created) == (slot.number, False)
     assert json.loads(slot.path.read_bytes())["tokens"]["refresh_token"] == "new"
+
+
+@pytest.mark.parametrize("usage, unread", [
+    ({1: {"status": "unavailable", "reason": "HTTP 503"}, 2: {"status": "token_expired"}},
+     ["login 1 (HTTP 503)"]),
+    ({1: {"status": "token_expired"}, 2: {}}, ["login 1 (token expired)"]),
+    ({1: _usage(100), 2: {"status": "token_expired"}}, ["login 2 (token expired)"]),
+    ({1: _usage(40), 2: {"status": "token_expired"}}, []),
+    ({1: _usage(100), 2: _usage(100)}, []),
+])
+@pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
+def test_cli_auto_says_which_usage_it_could_not_read(
+    codex_home, tmp_path, monkeypatch, capsys, usage, unread, dry_run,
+):
+    _two_saved(codex_home, tmp_path)
+    monkeypatch.setattr(codex_accounts, "read_all_usage", lambda: usage)
+
+    _run_cli(monkeypatch, "auto", *dry_run)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("Staying on login 1 (threshold ")
+    assert lines[1:] == [f"Could not read the usage of {what}." for what in unread]
+
+
+RENEWS_BY_RUNNING = "token expired — run codex to renew it"
+RENEWS_BY_SWITCHING = "token expired — switch to it to renew"
+
+
+def test_an_expired_live_login_is_told_what_renews_it(codex_home, tmp_path, monkeypatch, capsys):
+    """Codex renews the login it is using; switching to that login changes nothing."""
+    from claude_swap import menubar
+
+    _two_saved(codex_home, tmp_path)
+    expired = {1: {"status": "token_expired"}, 2: {"status": "token_expired"}}
+    monkeypatch.setattr(codex_accounts, "read_all_usage", lambda: expired)
+
+    _run_cli(monkeypatch, "list")
+
+    live, other = capsys.readouterr().out.splitlines()[:2]
+    assert live.startswith("*") and live.endswith(RENEWS_BY_RUNNING)
+    assert other.endswith(RENEWS_BY_SWITCHING)
+    labels = [row[0] for row in menubar.codex_account_rows(expired)]
+    assert labels[0].endswith(RENEWS_BY_RUNNING)
+    assert labels[1].endswith(RENEWS_BY_SWITCHING)

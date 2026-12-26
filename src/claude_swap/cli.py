@@ -452,7 +452,7 @@ def _unclaimed_command(argv: list[str]) -> None:
 
 UNCLAIMED_REASON_WORDS = {
     "displaced-live-login": "a login that a switch replaced before it was saved",
-    "foreign": "a login that is not one of your accounts, replaced by a switch",
+    "foreign": "a saved account's login found in another slot, replaced by a switch",
     "alien": "a login that is not one of your accounts, replaced by a switch",
     "known-foreign": "a saved account's login found in another slot, replaced by a switch",
 }
@@ -1325,6 +1325,13 @@ Examples:
                       if args.dry_run else None)
             if target is None:
                 print(f"Staying on login {live_slot.number} (threshold {threshold:g}%).")
+                at_line = codex_accounts.live_at_threshold(usage, threshold)
+                needed = ([live_slot.number] if at_line is None
+                          else sorted(usage) if at_line else [])
+                for number in needed:
+                    reason = codex_accounts.unread_reason(usage.get(number), threshold)
+                    if reason:
+                        print(f"Could not read the usage of login {number} ({reason}).")
                 return
             print(f"Would switch login {live_slot.number} -> {target} "
                   f"(threshold {threshold:g}%).")
@@ -1351,7 +1358,8 @@ Examples:
         for slot in slots:
             active = live is not None and live.key == slot.identity.key
             marker = "*" if active else " "
-            usage_text = codex_accounts.format_usage(usage.get(slot.number), now)
+            usage_text = codex_accounts.format_usage(
+                usage.get(slot.number), now, live=active)
             print(f"{marker} {slot.number}: {mask(slot.identity.email)}"
                   f" ({slot.identity.plan or 'unknown plan'})"
                   + (f"  {usage_text}" if usage_text else ""))
