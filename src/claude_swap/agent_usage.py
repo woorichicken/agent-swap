@@ -738,8 +738,11 @@ def _agy_log_candidates(home: Path) -> list[Path]:
     return [item[2] for item in sized[:_AGY_MAX_LOGS]]
 
 
-def _read_agy_auth(home: Path) -> tuple[bool, str | None]:
-    """Read the latest Antigravity auth state from local CLI logs (no login/keyring access)."""
+def _read_agy_auth(home: Path) -> tuple[bool | None, str | None]:
+    """Read the latest Antigravity auth state from local CLI logs (no login/keyring access).
+
+    None means the logs do not say.
+    """
     for log_path in _agy_log_candidates(home):
         last_event: tuple[bool, str | None] | None = None
         try:
@@ -758,7 +761,7 @@ def _read_agy_auth(home: Path) -> tuple[bool, str | None]:
                         last_event = (True, masked)
         if last_event is not None:
             return last_event
-    return False, None
+    return None, None
 
 
 def _parse_iso_timestamp(value: object) -> float | None:
@@ -845,7 +848,9 @@ def read_antigravity_usage(
 
     quota: dict | None = None
     reason: str | None = None
-    cached = _read_agy_cache(account, now=current_now, max_age=max_age)
+    signed_out = logged_in is False
+    logged_in = bool(logged_in)
+    cached = None if signed_out else _read_agy_cache(account, now=current_now, max_age=max_age)
     if cached is not None:
         quota = {
             "fetchedAt": cached["fetchedAt"],

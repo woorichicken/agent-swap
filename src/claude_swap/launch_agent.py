@@ -41,6 +41,7 @@ from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.fsutil import atomic_write_bytes
 
 LABEL = "com.cswap.menubar"
+CONSOLE_SCRIPTS = ("cswap", "aswap", "agent-swap", "claude-swap")
 
 # launchd's default PATH is /usr/bin:/bin:/usr/sbin:/sbin, which covers
 # `security` (Keychain reads) but not a Homebrew or ~/.local/bin `claude`. The
@@ -111,7 +112,7 @@ def resolve_program() -> list[str]:
     candidate = sys.argv[0] if sys.argv and sys.argv[0] else None
     if candidate is not None:
         absolute = Path(os.path.abspath(candidate))
-        if absolute.name == "cswap" and absolute.is_file():
+        if absolute.name in CONSOLE_SCRIPTS and absolute.is_file():
             return [str(absolute)]
 
     which = shutil.which("cswap")

@@ -913,3 +913,29 @@ def test_muse_allowance_keeps_a_reason_that_adds_something():
     reading = {"status": "ok", "allowance": None, "reason": "plan expired"}
     headline, _ = agent_usage.agent_menu_rows("muse", reading)
     assert headline == "no plan allowance (plan expired)"
+
+
+SIGNED_IN = ("I1120 11:00:00.000000 1 server_oauth.go:226] "
+             "OAuth: authenticated successfully as alice@example.com\n")
+SIGNED_OUT = "I1120 11:05:00.000000 1 server_oauth.go:192] Logging out current user\n"
+
+
+@pytest.mark.parametrize("log, signed_in", [
+    (SIGNED_IN, True),
+    (SIGNED_IN + SIGNED_OUT, False),
+    ("", True),  # the logs do not say: the cache still knows
+])
+def test_agy_sign_out_beats_a_fresh_cache(executable, tmp_path, monkeypatch, log, signed_in):
+    executable("agy", "pass")
+    home = _agy_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("ASWAP_AGY_CACHE", str(tmp_path / "agy-cache.json"))
+    now = 1_795_140_000.0
+    parsed = agent_usage.parse_antigravity_usage_screen(_AGY_SAMPLE_SCREEN, now=now)
+    agent_usage._write_agy_cache({**parsed, "fetchedAt": now})
+    (home / "cli.log").write_text(log, encoding="utf-8")
+
+    reading = agent_usage.read_antigravity_usage(now=now + 60, allow_probe=False)
+
+    assert reading["loggedIn"] is signed_in
+    assert reading["account"] == ("ali***" if signed_in else None)
+    assert (reading["quota"] is not None) is signed_in

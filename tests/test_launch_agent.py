@@ -14,6 +14,7 @@ import plistlib
 import stat
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -445,3 +446,21 @@ def test_status_ignores_a_non_numeric_pid_line(tmp_path):
         run.side_effect = _router({"print": _completed(0, stdout="\tpid = (none)\n")})
         result = launch_agent.status(home=tmp_path, uid=UID)
     assert result["pid"] is None
+
+
+@pytest.mark.parametrize("name", ["cswap", "aswap", "agent-swap", "claude-swap"])
+def test_resolve_program_pins_the_install_that_was_run(tmp_path, name):
+    script = tmp_path / "this-install" / name
+    script.parent.mkdir()
+    script.write_text("#!/bin/sh\n")
+    other_install = tmp_path / "other-install" / "cswap"
+    with patch.object(launch_agent.sys, "argv", [str(script)]):
+        with patch.object(launch_agent.shutil, "which", return_value=str(other_install)):
+            assert launch_agent.resolve_program() == [str(script)]
+
+
+def test_every_installed_command_name_is_recognised():
+    pyproject = tomllib.loads(
+        (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
+
+    assert set(launch_agent.CONSOLE_SCRIPTS) == set(pyproject["project"]["scripts"])

@@ -411,13 +411,24 @@ def _window_label(seconds: object) -> str:
     return f"{round(seconds / SECONDS_PER_HOUR)}h"
 
 
+def _has_percent(window: dict) -> bool:
+    return isinstance(window.get("used_percent"), (int, float))
+
+
+def _has_unread_window(rate_limit: object) -> bool:
+    """Whether a limit exists but came without its value; an absent one does not exist."""
+    return isinstance(rate_limit, dict) and any(
+        isinstance(window := rate_limit.get(key), dict) and not _has_percent(window)
+        for key in ("primary_window", "secondary_window"))
+
+
 def _usage_windows(rate_limit: object) -> list[dict]:
     if not isinstance(rate_limit, dict):
         return []
     windows = []
     for key in ("primary_window", "secondary_window"):
         window = rate_limit.get(key)
-        if not isinstance(window, dict) or not isinstance(window.get("used_percent"), (int, float)):
+        if not isinstance(window, dict) or not _has_percent(window):
             continue
         windows.append({
             "label": _window_label(window.get("limit_window_seconds")),
@@ -467,6 +478,7 @@ def read_slot_usage(slot: CodexSlot, *, timeout: float = USAGE_TIMEOUT_SECONDS) 
         "status": "ok",
         "plan": body.get("plan_type"),
         "windows": _usage_windows(body.get("rate_limit")),
+        "partial": _has_unread_window(body.get("rate_limit")),
     }
 
 
@@ -502,11 +514,15 @@ def format_usage(usage: dict | None, now: float) -> str:
     return " · ".join(parts)
 
 
-def _peak_percent(usage: dict | None) -> float | None:
+def _peak_percent(usage: dict | None, threshold: float) -> float | None:
+    """The busiest window; None when an unread one could still be busier than the line."""
     if not usage or usage.get("status") != "ok":
         return None
     percents = [window["usedPercent"] for window in usage.get("windows") or []]
-    return max(percents) if percents else None
+    peak = max(percents) if percents else None
+    if usage.get("partial") and (peak is None or peak < threshold):
+        return None
+    return peak
 
 
 def pick_auto_target(
@@ -518,14 +534,14 @@ def pick_auto_target(
     another login reads below it on every window; picks the one with the most
     room. Unknown usage on either side means stay.
     """
-    live_peak = _peak_percent(usage_by_number.get(live_number))
+    live_peak = _peak_percent(usage_by_number.get(live_number), threshold)
     if live_peak is None or live_peak < threshold:
         return None
     candidates = [
         (peak, number)
         for number, usage in usage_by_number.items()
         if number != live_number
-        and (peak := _peak_percent(usage)) is not None
+        and (peak := _peak_percent(usage, threshold)) is not None
         and peak < threshold
     ]
     return min(candidates)[1] if candidates else None
@@ -540,7 +556,7 @@ def live_at_threshold(usage_by_number: dict[int, dict], threshold: float) -> boo
     live_slot = _slot_for(live, slots)
     if live_slot is None:
         return False
-    peak = _peak_percent(readings_of(slots, usage_by_number).get(live_slot.number))
+    peak = _peak_percent(readings_of(slots, usage_by_number).get(live_slot.number), threshold)
     return None if peak is None else peak >= threshold
 
 

@@ -577,7 +577,7 @@ def test_run_without_rumps_raises_clean_error(monkeypatch):
     it into the error type the CLI renders with the install hint.
     """
     monkeypatch.setitem(sys.modules, "rumps", None)
-    with pytest.raises(ClaudeSwitchError, match=r"claude-swap\[menubar\]"):
+    with pytest.raises(ClaudeSwitchError, match=r"'agent-swap\[menubar\] @ git\+https://"):
         menubar.run(switcher=None)
 
 
@@ -740,3 +740,11 @@ def test_strategy_menu_covers_every_setting_choice():
     from claude_swap.settings import AUTOSWITCH_STRATEGIES
 
     assert tuple(menubar.STRATEGY_LABELS) == AUTOSWITCH_STRATEGIES
+
+
+@pytest.mark.parametrize("method", ["uv", "pipx"])
+def test_reinstall_hints_name_this_fork_and_not_upstream(method):
+    hint = menubar.framework_build_warning("Python", method, "26.6.2")
+
+    assert "'agent-swap[menubar] @ git+https://" in hint
+    assert "claude-swap[" not in hint
