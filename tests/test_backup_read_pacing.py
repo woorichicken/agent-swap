@@ -153,6 +153,61 @@ class TestBackupReadCooldown:
         assert s._store._read_account_credentials_ex("2", _email(2)) == ("", True)
         assert keychain.backup_calls(2) == 0
 
+    @staticmethod
+    def _fail_after_cooldown(store, clock, error) -> float:
+        """One failed op once the last cooldown is over; the new cooldown's length."""
+        clock[0] = max(clock[0], store._keychain_disabled_until)
+
+        def fail():
+            raise error
+
+        with pytest.raises(KeychainError):
+            store._kc_call(fail)
+        return store._keychain_disabled_until - clock[0]
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> list[float]:
+        clock = [1000.0]
+        monkeypatch.setattr("claude_swap.credentials.time.monotonic", lambda: clock[0])
+        return clock
+
+    def test_unanswered_reads_are_asked_less_and_less_often(
+        self, temp_home: Path, block_real_keychain, clock
+    ):
+        store = _switcher(temp_home, block_real_keychain, 1)._store
+        timeout = macos_keychain.KeychainTimeout("no answer")
+        waits = [self._fail_after_cooldown(store, clock, timeout) for _ in range(8)]
+        assert waits == [60, 120, 240, 480, 960, 1800, 1800, 1800]
+
+        clock[0] = store._keychain_disabled_until
+        store._kc_call(lambda: None)
+        assert self._fail_after_cooldown(store, clock, timeout) == 60
+
+    def test_an_answered_failure_keeps_the_short_cooldown(
+        self, temp_home: Path, block_real_keychain, clock
+    ):
+        store = _switcher(temp_home, block_real_keychain, 1)._store
+        waits = [
+            self._fail_after_cooldown(store, clock, KeychainError("locked"))
+            for _ in range(3)
+        ]
+        assert waits == [60, 60, 60]
+
+    def test_failures_in_one_burst_count_once(
+        self, temp_home: Path, block_real_keychain, clock
+    ):
+        store = _switcher(temp_home, block_real_keychain, 1)._store
+        timeout = macos_keychain.KeychainTimeout("no answer")
+
+        def fail():
+            raise timeout
+
+        for _ in range(3):
+            with pytest.raises(KeychainError):
+                store._kc_call(fail)
+            clock[0] += 1
+        assert self._fail_after_cooldown(store, clock, timeout) == 120
+
     @pytest.mark.parametrize("residual_cleared", [True, False])
     def test_pinned_file_mode_does_not_block_backup_reads(
         self, temp_home: Path, block_real_keychain, keychain: _Keychain,
