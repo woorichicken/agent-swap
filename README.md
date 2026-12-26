@@ -114,6 +114,9 @@ aswap codex recent                         # conversations to reopen after a swi
   so they share one slot and the last one saved replaces the other.
 - Saved logins live under the agent-swap backup root in `codex/<n>.json` (mode `0600`,
   like `auth.json` itself).
+- A saved file that cannot be read is listed as `unreadable` with the reason. It is never
+  deleted on its own: fix it (for example its permissions), or delete it with
+  `aswap codex remove NUM`.
 - Codex sessions already running keep the old login: Codex reloads `auth.json` only
   when it holds the same account, and otherwise stops with "signed in to another
   account". Close them and reopen with `codex resume <id>` (or `codex exec resume <id>`);

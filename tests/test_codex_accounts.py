@@ -1213,3 +1213,105 @@ def test_an_expired_live_login_is_told_what_renews_it(codex_home, tmp_path, monk
     labels = [row[0] for row in menubar.codex_account_rows(expired)]
     assert labels[0].endswith(RENEWS_BY_RUNNING)
     assert labels[1].endswith(RENEWS_BY_SWITCHING)
+
+
+UNREADABLE_HINT = "Unreadable logins are kept until you delete them with `aswap codex remove NUM`."
+
+
+def _make_unreadable(number: int, how: str) -> Path:
+    path = codex_accounts.store_dir() / f"{number}.json"
+    if how == "damaged file":
+        path.write_bytes(path.read_bytes()[:-20])
+    else:
+        path.chmod(0)
+    return path
+
+
+@pytest.mark.parametrize("reason", [
+    "damaged file", pytest.param("Permission denied", marks=posix_modes)])
+def test_an_unreadable_saved_login_is_listed_and_removed_by_number(
+    codex_home, tmp_path, monkeypatch, capsys, reason,
+):
+    _two_saved(codex_home, tmp_path)
+    _save_from(tmp_path, _auth("third@example.com", "acct-third", "t1"))
+    monkeypatch.setattr(codex_accounts, "read_slot_usage", lambda _slot, **_k: _usage(10))
+    _run_cli(monkeypatch, "list")
+    readable = capsys.readouterr().out.splitlines()
+    path = _make_unreadable(2, reason)
+    files = sorted(file.name for file in codex_accounts.store_dir().glob("*.json"))
+
+    _run_cli(monkeypatch, "list")
+
+    assert capsys.readouterr().out.splitlines() == [
+        readable[0], f"  2: unreadable ({reason})", readable[2], UNREADABLE_HINT]
+    assert sorted(file.name for file in codex_accounts.store_dir().glob("*.json")) == files
+
+    _run_cli(monkeypatch, "remove", "2")
+
+    assert capsys.readouterr().out == f"Removed Codex login 2: unreadable ({reason})\n"
+    assert not path.exists()
+    assert [slot.number for slot in codex_accounts.list_slots()] == [1, 3]
+    assert _live(codex_home) == _auth(*PERSONAL, "r1")
+
+    _run_cli(monkeypatch, "list")
+    assert capsys.readouterr().out.splitlines() == [readable[0], readable[2]]
+
+
+def test_a_store_with_only_an_unreadable_login_is_not_called_empty(
+    codex_home, monkeypatch, capsys,
+):
+    _set_live(codex_home, _auth(*PERSONAL, "r1"))
+    codex_accounts.add()
+    _make_unreadable(1, "damaged file")
+
+    _run_cli(monkeypatch, "list")
+
+    assert capsys.readouterr().out.splitlines() == [
+        "  1: unreadable (damaged file)",
+        "  current login me***@gmail.com is not saved — run `aswap codex add`",
+        UNREADABLE_HINT,
+    ]
+
+
+def test_switching_to_an_unreadable_login_says_so_and_changes_nothing(
+    codex_home, tmp_path, monkeypatch, capsys,
+):
+    _two_saved(codex_home, tmp_path)
+    kept = _make_unreadable(2, "damaged file").read_bytes()
+    monkeypatch.setattr(cli, "_running_codex_processes", lambda: [])
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(monkeypatch, "switch", "2")
+
+    assert exc.value.code == 1
+    assert capsys.readouterr().err == "Error: saved login 2 is unreadable (damaged file)\n"
+    assert _live(codex_home) == _auth(*PERSONAL, "r1")
+    assert (codex_accounts.store_dir() / "2.json").read_bytes() == kept
+
+
+def test_nothing_but_remove_deletes_or_rewrites_an_unreadable_login(
+    codex_home, tmp_path, monkeypatch,
+):
+    _two_saved(codex_home, tmp_path)
+    _save_from(tmp_path, _auth("third@example.com", "acct-third", "t1"))
+    path = _make_unreadable(2, "damaged file")
+    kept = path.read_bytes()
+    monkeypatch.setattr(cli, "_running_codex_processes", lambda: [])
+    monkeypatch.setattr(codex_accounts, "read_slot_usage", lambda _slot, **_k: _usage(10))
+
+    for argv in (("list",), ("add",), ("auto",), ("switch", "3"), ("remove", "1"), ("list",)):
+        _run_cli(monkeypatch, *argv)
+
+    assert path.read_bytes() == kept
+    assert _live(codex_home) == _auth("third@example.com", "acct-third", "t1")
+
+
+def test_an_unreadable_login_stays_while_the_live_file_is_half_written(codex_home, tmp_path):
+    _two_saved(codex_home, tmp_path)
+    path = _make_unreadable(2, "damaged file")
+    _set_live(codex_home, _live(codex_home)[:40])
+
+    with pytest.raises(codex_accounts.CodexAccountError, match="not removing any"):
+        codex_accounts.remove("2")
+
+    assert path.exists()
