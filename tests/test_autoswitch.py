@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -7577,6 +7578,42 @@ class TestSetupTokenWithLiveSession:
         )
         assert outcome is TickOutcome.SWITCHED
         assert h.active_number() == 3
+
+    def _log_in_inside_session(self, h: EngineHarness, num: int) -> None:
+        profile = h.switcher._session_dir(str(num), self._EMAILS[num])
+        (profile / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"emailAddress": self._EMAILS[num]}})
+        )
+        (profile / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": f"sk-session-{num}",
+            "refreshToken": f"rt-session-{num}",
+            "expiresAt": int((time.time() + 8 * 3600) * 1000),
+        }}))
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_account_logged_in_again_inside_its_session_is_skipped(
+        self, temp_home, dry_run
+    ):
+        h = self._fleet(temp_home)
+        self._log_in_inside_session(h, 2)
+        h.engine = h._make_engine(dry_run=dry_run)
+        outcome = h.tick_with_usage(
+            self._readings(_header_usage(seven_day={"pct": 100.0}))
+        )
+        assert outcome is TickOutcome.SWITCHED
+        assert h.events[-1].to_ref["number"] == 3
+        assert h.active_number() == (1 if dry_run else 3)
+
+    def test_says_why_when_every_account_was_logged_in_again(self, temp_home):
+        h = self._fleet(temp_home)
+        for num in (2, 3):
+            self._log_in_inside_session(h, num)
+        outcome = h.tick_with_usage(
+            self._readings(_header_usage(seven_day={"pct": 100.0}))
+        )
+        assert outcome is TickOutcome.BLOCKED
+        assert h.events[-1].reason == "no-viable-target"
+        assert "account 2, 3" in h.events[-1].detail
 
 
 class TestSessionHeldTargetsAreExplained:

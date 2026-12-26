@@ -884,12 +884,15 @@ class AutoSwitchEngine:
         refresh token in two config dirs (the stale-copy failure class) with
         nobody reading the warning. Manual switch_to keeps its
         warn-and-proceed behavior; auto skips. A setup-token has no refresh
-        token to rotate, so any number of config dirs can share it.
+        token to rotate, so any number of config dirs can share it, until a
+        ``/login`` inside the session gives the profile a login of its own.
         """
         if self.switcher.account_kind_for(number) == "api_key":
             return False
         if not self.switcher.live_session_pids_for(number, email):
             return False
+        if self.switcher.session_login_is_newer(number, email):
+            return True
         creds = self.switcher.read_account_credentials(number, email)
         return not oauth.is_setup_token(
             oauth.extract_oauth_data(creds) if creds else None
