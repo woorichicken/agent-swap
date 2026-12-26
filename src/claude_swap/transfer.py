@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import math
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -181,6 +183,25 @@ def _slim_credentials(creds_obj: dict) -> dict:
     return {"claudeAiOauth": creds_obj["claudeAiOauth"]}
 
 
+@contextmanager
+def _account_list_locked(switcher: ClaudeAccountSwitcher) -> Iterator[None]:
+    """Hold ``switcher.lock_file``; refuse in one line where it cannot be used."""
+    lock = FileLock(switcher.lock_file)
+    try:
+        switcher._setup_directories()
+        switcher._get_sequence_data_migrated()  # takes the same lock when needed
+        lock.__enter__()
+    except OSError as error:
+        raise TransferError(
+            f"export needs write access to {switcher.backup_dir} "
+            f"({error.strerror or error}); nothing was exported"
+        ) from error
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def export_accounts(
     switcher: ClaudeAccountSwitcher,
     destination: str,
@@ -202,9 +223,7 @@ def export_accounts(
         TransferError: malformed/missing data, unknown account.
         CredentialReadError: failed to read credentials.
     """
-    switcher._setup_directories()
-    switcher._get_sequence_data_migrated()  # takes the same lock when needed
-    with FileLock(switcher.lock_file):
+    with _account_list_locked(switcher):
         sequence_data, accounts_payload = _collect_accounts(switcher, account, full)
 
     if not accounts_payload:
