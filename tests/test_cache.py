@@ -29,6 +29,15 @@ class TestReadCache:
         result = read_cache(cache_file, ttl=60)
         assert result is MISSING
 
+    def test_returns_missing_when_stamped_ahead_of_the_clock(self, tmp_path):
+        cache_file = tmp_path / "test.json"
+        cache_file.write_text(json.dumps({
+            "timestamp": time.time() + 86400,
+            "data": {"key": "value"},
+        }))
+
+        assert read_cache(cache_file, ttl=60) is MISSING
+
     def test_returns_missing_for_missing_file(self, tmp_path):
         result = read_cache(tmp_path / "nonexistent.json", ttl=60)
         assert result is MISSING

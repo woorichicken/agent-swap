@@ -21,7 +21,7 @@ import pytest
 
 from claude_swap.autoswitch import NoSwitchEvent, SwitchEvent
 from claude_swap.json_output import USAGE_API_KEY, USAGE_TOKEN_EXPIRED
-from claude_swap.models import AccountSnapshot, AccountsSnapshot
+from claude_swap.models import AccountPolicy, AccountSnapshot, AccountsSnapshot
 from claude_swap.switcher import ClaudeAccountSwitcher
 from claude_swap.tui import data as tui_data
 from claude_swap.usage_store import STALE_OK_S, UsageEntry
@@ -453,6 +453,29 @@ class TestSnapshotSource:
         assert source.take(store_only=True).accounts[0].usage.sentinel == USAGE_TOKEN_EXPIRED
         fake._accounts = [fresh_new_stamp]
         assert source.take(store_only=True).accounts[0].usage.sentinel is None
+
+    @pytest.mark.parametrize("error, failures, still_expired", [
+        ("http-429", 3, False),
+        ("http-429", 2, True),
+        ("refresh-failed", 3, True),
+    ])
+    def test_expired_sentinel_clears_once_a_later_request_is_only_rate_limited(
+        self, tmp_path, error, failures, still_expired
+    ):
+        def entry(sentinel, last_error, count):
+            return dataclasses.replace(
+                make_usage_at(100.0, sentinel=sentinel),
+                last_error=last_error, consecutive_failures=count,
+            )
+
+        fake, source = self._source(
+            tmp_path, [make_account(1, entry=entry(USAGE_TOKEN_EXPIRED, "http-429", 2))])
+        source.take()
+        fake._accounts = [make_account(1, entry=entry(None, error, failures))]
+
+        shown = source.take().accounts[0].usage
+
+        assert shown.sentinel == (USAGE_TOKEN_EXPIRED if still_expired else None)
 
     def test_expired_sentinel_clears_on_superseding_sentinel(self, tmp_path):
         expired = make_account(
@@ -1115,6 +1138,24 @@ class TestDashboard:
             await pilot.click("#add")
             await settle(pilot)
             assert ("add_token", "sk-ant-oat01-test", None, 5, True) in fake.calls
+
+    @pytest.mark.parametrize("pasted", [
+        "sk-ant-oat01-test", "sk-ant-\noat01-\r\n  test\n", "\nsk-ant-oat01-test"])
+    async def test_a_token_pasted_from_a_wrapped_terminal_is_whole(self, tmp_path, pasted):
+        from textual import events
+        from textual.widgets import Input
+
+        fake = FakeSwitcher([make_account(1, active=True)], tmp_path)
+        app = make_app(fake)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await settle(pilot)
+            app.action_add_token()
+            await pilot.pause()
+            token = app.screen.query_one("#token", Input)
+            token.post_message(events.Paste(pasted))
+            await pilot.pause()
+
+            assert token.value == "sk-ant-oat01-test"
 
     async def test_add_token_occupied_slot_asks_first(self, tmp_path):
         fake = FakeSwitcher(
@@ -2054,6 +2095,21 @@ class TestWeeklyTick:
         assert with_weekly["Fable"] == with_weekly["7d"]
         without = ticks(threshold=85.0)
         assert without["5h"] == without["7d"] == without["Fable"] == with_weekly["5h"]
+
+    @pytest.mark.parametrize("weekly", [None, 97.0])
+    def test_an_account_with_its_own_line_ticks_there(self, weekly):
+        from claude_swap.tui.widgets import account_card_text
+
+        acc = make_account(1, active=True, entry=make_entry(50.0, 50.0))
+        own = dataclasses.replace(acc, policy=AccountPolicy(threshold=40.0))
+
+        def bars(account, threshold):
+            card = account_card_text(account, 100, threshold=threshold, weekly_threshold=weekly)
+            return card.plain.splitlines()[1:]
+
+        assert bars(own, 85.0) == bars(acc, 40.0)
+        assert bars(own, 85.0) != bars(acc, 85.0)
+        assert bars(own, None) == bars(acc, None)
 
 
 RELOGIN = "Account-1 needs a fresh login: log in and run cswap add"

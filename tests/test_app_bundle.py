@@ -207,7 +207,27 @@ def test_maybe_reexec_execs_the_same_command_inside_the_bundle(tmp_path: Path):
         app_bundle.maybe_reexec(backup)
 
     python = str(apps / app_bundle.BUNDLE_DIRNAME / "Contents" / "MacOS" / "python")
-    assert calls == [(python, [python, "-m", "claude_swap", "menubar"])]
+    assert calls == [(python, [python, "-P", "-m", "claude_swap", "menubar"])]
+
+
+def test_the_relaunch_ignores_a_claude_swap_in_the_current_folder(tmp_path: Path, monkeypatch):
+    decoy = tmp_path / "elsewhere" / "claude_swap"
+    decoy.mkdir(parents=True)
+    (decoy / "__init__.py").write_text("")
+    (decoy / "__main__.py").write_text("print('decoy')")
+    monkeypatch.chdir(decoy.parent)
+    calls: list = []
+    with patch.object(app_bundle, "reexec_reason", return_value=None), patch.object(
+        app_bundle, "build", return_value=Path(sys.executable)
+    ), patch.object(app_bundle, "interpreter_error", return_value=None), patch.object(
+        app_bundle.os, "execv", lambda p, a: calls.append(a)
+    ):
+        app_bundle.maybe_reexec(tmp_path / "data", ["--version"])
+
+    ran = subprocess.run(calls[0], capture_output=True, text=True, timeout=30)
+
+    assert "decoy" not in ran.stdout
+    assert ran.returncode == 0, ran.stderr
 
 
 def test_maybe_reexec_falls_back_when_the_bundle_cannot_be_built(tmp_path: Path, capsys):

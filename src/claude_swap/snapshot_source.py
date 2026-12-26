@@ -100,6 +100,7 @@ class SnapshotSource:
         if (
             prev.usage.sentinel == USAGE_TOKEN_EXPIRED
             and fetched == prev_fetched
+            and not _rate_limited_since(prev.usage, acc.usage)
         ):
             return replace(acc, usage=replace(acc.usage, sentinel=USAGE_TOKEN_EXPIRED))
         return acc
@@ -135,6 +136,14 @@ def require_shown_account(
             f"Account {number} is no longer {email} — the list was out of date. "
             "Nothing was changed."
         )
+
+
+def _rate_limited_since(prev: UsageEntry, now: UsageEntry) -> bool:
+    """Whether a request made after ``prev`` was refused for its rate, not its token."""
+    return (
+        now.last_error == "http-429"
+        and now.consecutive_failures > prev.consecutive_failures
+    )
 
 
 def _with_current_age(usage: UsageEntry, taken_at: float) -> UsageEntry:

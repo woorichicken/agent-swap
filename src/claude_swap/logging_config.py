@@ -46,6 +46,7 @@ def setup_logging(log_dir: Path, debug: bool = False) -> logging.Logger:
         log_file,
         maxBytes=1024 * 1024,  # 1MB
         backupCount=3,
+        encoding="utf-8",
         delay=True,
     )
     file_handler.setLevel(logging.DEBUG)

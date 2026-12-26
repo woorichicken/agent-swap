@@ -217,10 +217,12 @@ def account_card_text(
     palette: Palette = Palette.DARK,
 ) -> Text:
     """The full account card: header line + per-window bar rows. Each row's
-    tick is the switch line that row is judged against: ``threshold`` on the
-    5h (and spend) rows, ``weekly_threshold`` — when set — on the 7d and
-    per-model rows, which reset weekly."""
+    tick is the switch line that row is judged against: ``threshold`` (or the
+    account's own) on the 5h (and spend) rows, ``weekly_threshold`` — when
+    set — on the 7d and per-model rows, which reset weekly."""
     now = now if now is not None else time.time()
+    if threshold is not None and acc.policy.threshold is not None:
+        threshold = acc.policy.threshold
 
     text = Text()
     text.append(f"{acc.number:>2}  ", style=f"bold {palette.foreground}")

@@ -15,7 +15,7 @@ import signal
 import sqlite3
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from concurrent.futures import ThreadPoolExecutor
 from typing import Iterator
 
@@ -1021,7 +1021,8 @@ def read_byteplus_usage(
     except (OSError, ValueError) as exc:
         return _unavailable(f"query failed: {type(exc).__name__}: {exc}")
     if reading.get("status") == "ok":
-        write_cache(_byteplus_cache_path(), reading)
+        with suppress(OSError):
+            write_cache(_byteplus_cache_path(), reading)
     return reading
 
 

@@ -649,6 +649,25 @@ class TestIsSessionValid:
         self._probe_times_out(monkeypatch)
         assert manager._is_session_valid(tmp_path, ACCOUNT_EMAIL, ORG_UUID)
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="the fake claude is a script")
+    @pytest.mark.parametrize("org_name, verdict", [
+        (b"Acme", "valid"),
+        ("\ud68c\uc0ac".encode("utf-8"), "valid"),
+        ("\ud68c\uc0ac".encode("cp949"), "unknown"),
+    ])
+    def test_probe_output_in_another_encoding(
+        self, manager, tmp_path, monkeypatch, valid_payload, org_name, verdict
+    ):
+        output = json.dumps({**valid_payload, "orgName": "NAME"}).encode().replace(b"NAME", org_name)
+        claude = tmp_path / "bin" / "claude"
+        claude.parent.mkdir()
+        claude.write_text(
+            f"#!{sys.executable}\nimport sys\nsys.stdout.buffer.write({output!r})\n")
+        claude.chmod(0o755)
+        monkeypatch.setattr(session_mod.shutil, "which", lambda _name: str(claude))
+
+        assert manager._session_validity(tmp_path, ACCOUNT_EMAIL, ORG_UUID) == verdict
+
     def test_probe_timeout_needs_credential_material(
         self, manager, tmp_path, monkeypatch
     ):

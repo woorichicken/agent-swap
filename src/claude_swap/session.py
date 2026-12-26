@@ -1033,8 +1033,7 @@ class SessionManager:
             result = spawn.run(
                 [claude_bin, "auth", "status", "--json"],
                 env=_probe_env(session_dir),
-                capture_output=True,
-                text=True,
+                capture_output=True,  # bytes: json reads UTF-8 whatever the locale
                 timeout=_AUTH_STATUS_TIMEOUT,
             )
         except subprocess.TimeoutExpired:
@@ -1052,7 +1051,7 @@ class SessionManager:
             return "invalid"
         try:
             status = json.loads(result.stdout)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return "unknown"
         if not isinstance(status, dict):
             return "unknown"
