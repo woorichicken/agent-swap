@@ -113,6 +113,19 @@ def _translate_subcommand(argv: list[str]) -> list[str]:
     return argv
 
 
+def _unmapped_launch_login() -> str:
+    """The login a plain ``claude`` started from this shell would use."""
+    from claude_swap.session import read_session_identity
+
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not config_dir:
+        return "the default account"
+    identity = read_session_identity(Path(config_dir))
+    if identity is None:
+        return "the login in CLAUDE_CONFIG_DIR"
+    return f"{identity[0]}, the login in CLAUDE_CONFIG_DIR"
+
+
 def _run_command(argv: list[str]) -> None:
     """Handle `cswap run NUM|EMAIL [--no-share] [-- <claude args>]`.
 
@@ -228,13 +241,13 @@ Examples:
         if email is not None:
             warning(
                 f"Mapped account {email} no longer exists — "
-                "launching the default account."
+                f"launching {_unmapped_launch_login()}."
             )
         else:
             print(
                 dimmed(
                     f"No account mapped for {os.getcwd()} — "
-                    "launching the default account."
+                    f"launching {_unmapped_launch_login()}."
                 )
             )
         manager.exec_default(tail)
