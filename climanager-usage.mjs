@@ -157,33 +157,43 @@ function stopTree(child) {
 }
 
 function collectUsage(limitMs) {
-  const child = spawn(process.env.SHELL || '/bin/zsh', ['-l', '-c', 'exec aswap list --json'], {
-    stdio: ['ignore', 'pipe', 'ignore'],
+  // The list has its own pipe, because shell startup files may print to stdout.
+  const child = spawn(process.env.SHELL || '/bin/zsh', ['-l', '-c', 'exec aswap list --json >&3 3>&-'], {
+    stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
   })
+  const list = child.stdio[3]
   let stopped = false
   let output = ''
+  let reply = FAILURE
   function stop() {
     if (stopped) return
     stopped = true
     stopTree(child)
-    child.stdout.destroy()
+    list.destroy()
+  }
+  // A background process from a startup file can keep the pipe open after aswap exits.
+  function finishRead() {
+    if (stopped) return
+    try { reply = { result: parseList(output) } } catch { return }
+    list.destroy()
   }
   const timer = setTimeout(stop, limitMs)
   process.once('disconnect', stop)
   process.once('SIGTERM', stop)
   child.on('error', stop)
-  child.stdout.setEncoding('utf8').on('data', chunk => {
+  child.on('exit', code => {
+    if (code === 0) finishRead()
+    else list.destroy()
+  })
+  list.setEncoding('utf8').on('data', chunk => {
     output += chunk
     if (output.length > 1024 * 1024) stop()
+    else if (child.exitCode === 0) finishRead()
   })
-  child.on('close', code => {
+  child.on('close', () => {
     clearTimeout(timer)
     process.off('disconnect', stop)
     if (!process.connected) return
-    let reply = FAILURE
-    if (!stopped && code === 0) {
-      try { reply = { result: parseList(output) } } catch {}
-    }
     process.send(reply, () => {
       if (process.connected) process.disconnect()
     })

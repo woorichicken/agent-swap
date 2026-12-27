@@ -222,17 +222,21 @@ function alive(pid) {
   }
 }
 
+// On a busy Mac the fake can take seconds to start. Only the limit tests may stop it before a signal does.
+const limitsFor = end => ['--test-limits', '250', end === 'limit' ? '4000' : '45000']
+
 for (const end of ['limit', 'stdin', 'SIGTERM', 'SIGKILL']) {
-  test(`M2: ${end} cleans up a grandchild in a new session and spares unrelated processes`, { timeout: 8000 }, async t => {
-    const server = start(t, {}, 'exec "$NODE" "$HOME/fake.mjs" parent', shortLimits)
+  test(`M2: ${end} cleans up a grandchild in a new session and spares unrelated processes`, { timeout: 15000 }, async t => {
+    const server = start(t, {}, 'exec "$NODE" "$HOME/fake.mjs" parent', limitsFor(end))
     const fake = join(server.dir, 'fake.mjs')
     const ids = join(server.dir, 'pids')
     writeFileSync(fake, `
       import { spawn } from 'node:child_process'
-      import { existsSync, writeFileSync } from 'node:fs'
+      import { existsSync, renameSync, writeFileSync } from 'node:fs'
       if (process.argv[2] === 'parent') {
         const grandchild = spawn(process.execPath, [process.argv[1], 'grandchild'], { detached: true, stdio: 'ignore' })
-        writeFileSync(process.env.HOME + '/pids', JSON.stringify([process.pid, grandchild.pid]))
+        writeFileSync(process.env.HOME + '/pids.new', JSON.stringify([process.pid, grandchild.pid]))
+        renameSync(process.env.HOME + '/pids.new', process.env.HOME + '/pids')
       }
       const deadline = Date.now() + 10000
       setInterval(() => {
@@ -251,7 +255,7 @@ for (const end of ['limit', 'stdin', 'SIGTERM', 'SIGKILL']) {
     assert.ok(alive(parent) && alive(grandchild))
     if (end === 'stdin') await server.close()
     else if (end !== 'limit') server.child.kill(end)
-    const deadline = Date.now() + (end === 'limit' ? 4000 : 1600)
+    const deadline = Date.now() + (end === 'limit' ? 6000 : 1600)
     while (Date.now() < deadline && (alive(parent) || alive(grandchild))) await delay(30)
     assert.equal(alive(parent), false, 'aswap still running')
     assert.equal(alive(grandchild), false, 'detached grandchild still running')
@@ -260,24 +264,39 @@ for (const end of ['limit', 'stdin', 'SIGTERM', 'SIGKILL']) {
 }
 
 for (const end of ['limit', 'stdin', 'SIGTERM']) {
-  test(`${end} lets aswap save a renewed login before it stops`, { timeout: 8000 }, async t => {
-    const server = start(t, {}, 'exec "$NODE" "$HOME/fake.mjs"', shortLimits)
+  test(`${end} lets aswap save a renewed login before it stops`, { timeout: 15000 }, async t => {
+    const server = start(t, {}, 'exec "$NODE" "$HOME/fake.mjs"', limitsFor(end))
     writeFileSync(join(server.dir, 'fake.mjs'), `
       import { writeFileSync } from 'node:fs'
       process.on('SIGINT', () => setTimeout(() => {
         writeFileSync(process.env.HOME + '/saved', '')
         process.exit(130)
       }, 300))
-      setTimeout(() => {}, 6000)
+      setTimeout(() => {}, 10000)
       writeFileSync(process.env.HOME + '/renewing', '')
     `)
     server.send(1)
     while (!existsSync(join(server.dir, 'renewing'))) await delay(20, undefined, { signal: t.signal })
     if (end === 'stdin') await server.close()
     else if (end === 'SIGTERM') server.child.kill(end)
-    const deadline = Date.now() + 4000
+    const deadline = Date.now() + 6000
     while (Date.now() < deadline && !existsSync(join(server.dir, 'saved'))) await delay(30)
     assert.ok(existsSync(join(server.dir, 'saved')), 'aswap was killed before it saved the login')
+  })
+}
+
+for (const [name, startup] of [
+  ['text printed by', 'echo Welcome; echo Careful >&2'],
+  ['a background process left by', '/bin/sleep 20 & echo $! > "$HOME/background"'],
+]) {
+  test(`${name} a shell startup file does not hide the usage`, { timeout: 5000 }, async t => {
+    const server = start(t, snapshot)
+    writeFileSync(join(server.dir, 'login'), `#!/bin/sh\n${startup}\nexec /bin/sh -c "$3"`)
+    server.send(1)
+    const reply = await server.receive()
+    const background = join(server.dir, 'background')
+    if (existsSync(background)) process.kill(Number(readFileSync(background, 'utf8')))
+    assert.equal(reply.result?.services[0].rows[0].label, 'team')
   })
 }
 
