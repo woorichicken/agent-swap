@@ -112,56 +112,88 @@ function processTable() {
   return table
 }
 
-function stopTree(child) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
+// Start times by PID for the child and its descendants, seen unchanged in two readings.
+function verifiedTree(child) {
+  const verified = new Map()
   try {
     const original = processTable()
     const current = processTable()
-    const verified = []
     function collect(pid, parent) {
       const before = original.get(pid)
       const after = current.get(pid)
       if (before?.ppid !== parent || after?.ppid !== parent || before.start !== after.start) return
       for (const [id, row] of original) if (row.ppid === pid) collect(id, pid)
-      verified.push(pid)
+      verified.set(pid, before.start)
     }
     collect(child.pid, process.pid)
-    for (const pid of verified) {
-      try { process.kill(pid, 'SIGKILL') } catch {}
-    }
-  } catch {
+  } catch {}
+  return verified
+}
+
+// aswap may hold a renewed login that is not saved yet, and the old one is already spent.
+// SIGINT lets it finish the save (its token request has a 10-second timeout).
+const SAVE_GRACE_MS = 12_000
+
+function stopTree(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
+  const tree = verifiedTree(child)
+  function killRest() {
+    clearTimeout(timer)
+    child.off('exit', killRest)
+    const running = child.exitCode === null && child.signalCode === null
+    const rest = running ? new Map([...tree, ...verifiedTree(child)]) : tree
+    try {
+      const current = processTable()
+      for (const [pid, start] of rest) {
+        if (current.get(pid)?.start !== start) continue
+        try { process.kill(pid, 'SIGKILL') } catch {}
+      }
+    } catch {}
     child.kill('SIGKILL')
   }
+  const timer = setTimeout(killRest, SAVE_GRACE_MS)
+  child.once('exit', killRest)
+  child.kill('SIGINT')
 }
 
 function collectUsage(limitMs) {
-  const child = spawn(process.env.SHELL || '/bin/zsh', ['-l', '-c', 'exec aswap list --json'], {
-    stdio: ['ignore', 'pipe', 'ignore'],
+  // The list has its own pipe, because shell startup files may print to stdout.
+  const child = spawn(process.env.SHELL || '/bin/zsh', ['-l', '-c', 'exec aswap list --json >&3 3>&-'], {
+    stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
   })
+  const list = child.stdio[3]
   let stopped = false
   let output = ''
+  let reply = FAILURE
   function stop() {
     if (stopped) return
     stopped = true
     stopTree(child)
-    child.stdout.destroy()
+    list.destroy()
+  }
+  // A background process from a startup file can keep the pipe open after aswap exits.
+  function finishRead() {
+    if (stopped) return
+    try { reply = { result: parseList(output) } } catch { return }
+    list.destroy()
   }
   const timer = setTimeout(stop, limitMs)
   process.once('disconnect', stop)
   process.once('SIGTERM', stop)
   child.on('error', stop)
-  child.stdout.setEncoding('utf8').on('data', chunk => {
+  child.on('exit', code => {
+    if (code === 0) finishRead()
+    else list.destroy()
+  })
+  list.setEncoding('utf8').on('data', chunk => {
     output += chunk
     if (output.length > 1024 * 1024) stop()
+    else if (child.exitCode === 0) finishRead()
   })
-  child.on('close', code => {
+  child.on('close', () => {
     clearTimeout(timer)
     process.off('disconnect', stop)
     if (!process.connected) return
-    let reply = FAILURE
-    if (!stopped && code === 0) {
-      try { reply = { result: parseList(output) } } catch {}
-    }
     process.send(reply, () => {
       if (process.connected) process.disconnect()
     })
