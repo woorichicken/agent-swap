@@ -112,26 +112,48 @@ function processTable() {
   return table
 }
 
-function stopTree(child) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
+// Start times by PID for the child and its descendants, seen unchanged in two readings.
+function verifiedTree(child) {
+  const verified = new Map()
   try {
     const original = processTable()
     const current = processTable()
-    const verified = []
     function collect(pid, parent) {
       const before = original.get(pid)
       const after = current.get(pid)
       if (before?.ppid !== parent || after?.ppid !== parent || before.start !== after.start) return
       for (const [id, row] of original) if (row.ppid === pid) collect(id, pid)
-      verified.push(pid)
+      verified.set(pid, before.start)
     }
     collect(child.pid, process.pid)
-    for (const pid of verified) {
-      try { process.kill(pid, 'SIGKILL') } catch {}
-    }
-  } catch {
+  } catch {}
+  return verified
+}
+
+// aswap may hold a renewed login that is not saved yet, and the old one is already spent.
+// SIGINT lets it finish the save (its token request has a 10-second timeout).
+const SAVE_GRACE_MS = 12_000
+
+function stopTree(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
+  const tree = verifiedTree(child)
+  function killRest() {
+    clearTimeout(timer)
+    child.off('exit', killRest)
+    const running = child.exitCode === null && child.signalCode === null
+    const rest = running ? new Map([...tree, ...verifiedTree(child)]) : tree
+    try {
+      const current = processTable()
+      for (const [pid, start] of rest) {
+        if (current.get(pid)?.start !== start) continue
+        try { process.kill(pid, 'SIGKILL') } catch {}
+      }
+    } catch {}
     child.kill('SIGKILL')
   }
+  const timer = setTimeout(killRest, SAVE_GRACE_MS)
+  child.once('exit', killRest)
+  child.kill('SIGINT')
 }
 
 function collectUsage(limitMs) {

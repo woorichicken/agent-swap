@@ -259,6 +259,28 @@ for (const end of ['limit', 'stdin', 'SIGTERM', 'SIGKILL']) {
   })
 }
 
+for (const end of ['limit', 'stdin', 'SIGTERM']) {
+  test(`${end} lets aswap save a renewed login before it stops`, { timeout: 8000 }, async t => {
+    const server = start(t, {}, 'exec "$NODE" "$HOME/fake.mjs"', shortLimits)
+    writeFileSync(join(server.dir, 'fake.mjs'), `
+      import { writeFileSync } from 'node:fs'
+      process.on('SIGINT', () => setTimeout(() => {
+        writeFileSync(process.env.HOME + '/saved', '')
+        process.exit(130)
+      }, 300))
+      setTimeout(() => {}, 6000)
+      writeFileSync(process.env.HOME + '/renewing', '')
+    `)
+    server.send(1)
+    while (!existsSync(join(server.dir, 'renewing'))) await delay(20, undefined, { signal: t.signal })
+    if (end === 'stdin') await server.close()
+    else if (end === 'SIGTERM') server.child.kill(end)
+    const deadline = Date.now() + 4000
+    while (Date.now() < deadline && !existsSync(join(server.dir, 'saved'))) await delay(30)
+    assert.ok(existsSync(join(server.dir, 'saved')), 'aswap was killed before it saved the login')
+  })
+}
+
 const startTime = Date.parse('2035-01-01T00:00:00Z')
 const minute = 60_000
 const snapshot = { schemaVersion: 1, accounts: [{ alias: 'team', usage: { sevenDay } }] }
