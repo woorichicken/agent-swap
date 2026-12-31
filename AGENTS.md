@@ -45,6 +45,10 @@ Before proposing a new mechanism for another agent (Codex, BytePlus, ...), read 
 
 `uv tool install --force --reinstall "agent-swap[menubar] @ file://<path>"` makes the menu bar (`com.cswap.menubar`) run from `<path>`. Before removing a worktree that was installed this way, reinstall from the main checkout, then `launchctl kickstart -k gui/$(id -u)/com.cswap.menubar`.
 
+Before you say which version is installed, and again right before you install, compare the installed code with an up-to-date `main` checkout. Another session may have installed one since you last looked. No output means they are the same:
+
+`diff -rq -x __pycache__ src/claude_swap "$(uv tool dir)"/agent-swap/lib/python*/site-packages/claude_swap`
+
 ## CLI Manager usage plugin
 
 - CLI Manager 1.65+ reads `usage.read` from `climanager-usage.mjs`. Keep the root manifest and server standalone. Use the installed `aswap list --json` through the login shell, with the usual per-account polling policy. Read the list from descriptor 3, not stdout: shell startup files may print text or leave a background process holding the pipe. The server shares one read and waits 60 seconds after it finishes before starting another. Codex and Muse run on each uncached list call.
